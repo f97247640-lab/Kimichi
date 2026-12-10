@@ -3,7 +3,7 @@ backtest_web.py -- NS_MODE=smc_simple (DEFAULT, SMC SEDERHANA).
   H1: struktur = P lama DITEMBUS P baru lewat CLOSE (break, bukan sweep). Swing struktur (titik berlawanan di antara P lama dan P baru) di-break close = MSS -> bias langsung ganti.
   FVG: dari ujung swing struktur saat ini sampai titik tertinggi (Short: terendah), searah bias, belum pernah tersentuh. Gap FVG tersentuh (M5) -> cari struktur + MSS di M5
   (struktur lawan bias, MSS = close menembus swing). MSS M5 terbentuk -> entry MARKET di close candle MSS, SL ujung MSS, TP titik tertinggi (Short: terendah). Satu posisi dalam satu waktu.
-  Env: SMC_BLOCK_FVG (1 = jangan entry kalau ada FVG H1 berlawanan dari tertinggi sampai candle entry, default | 0 = mati), SMC_BLOCK_MODE (any | path), SMC_TRIG (gap = pemicu di tepi gap FVG, default | open2 = di OPEN candle kedua FVG H1), SMC_HEDGE (1 = Long dan Short dipantau dan boleh entry bersamaan, default | 0 = satu setup/posisi dalam satu waktu), SMC_LEGACY (FVG bias lama saat MSS H1: 0 = dibuang | 1 = semua tetap dipakai | 2 = hanya FVG 1 struktur sebelumnya, default), SMC_FVG_AFTER (0 = mati, default | 1 = FVG valid hanya kalau titik tertinggi ada SESUDAH candle ke-3 FVG), SMC_KEEP_ARMED (1 = monitoring M5 lanjut walau MSS H1 terjadi, entry dengan bias sebelumnya, default | 0 = gugur), SMC_FVG_ZONE (0 = sampai tertinggi, default | 1 = FVG hanya di zona swing struktur .. P yang di-break), SMC_WAIT_FVG (0 = FVG tersentuh langsung cari MSS M5, default | 1 = tunggu FVG H1 baru searah, pemicu di wick candle pertamanya), SMC_FVG_VOL (1 = per struktur hanya FVG dengan volume candle ke-2 terbesar, default mati | 0 = semua FVG), SMC_FIB (0 = mati, default; 0.5 = FVG harus di Fibonacci 50%-100%), SMC_FVG_PARTIAL (1 = boleh tertutup sebagian, default | 0 = fresh), SMC_FVG_PREV (1 = FVG struktur sebelumnya juga boleh, default | 0 = hanya struktur saat ini), SMC_FVG_C23 (1 = candle 2 dan 3 FVG harus searah, default mati), SMC_RR_MODE (extend|filter, dipakai bersama SMC_MIN_RR), SMC_H1_BREAK (close|wick), SMC_M5_BREAK (close|wick), SMC_TOUCH (wick|body), SMC_SL_BUFFER_PCT (0), SMC_MIN_RR (0). Data: taruh file TXT Bybit (mis. POLUSDT_5m_....txt) di folder ./data (atau DATA_DIR) -> dibaca langsung,
+  Env: SMC_BLOCK_ACTION (reverse = halangan FVG H1 -> setup balikan melawan arah, TP di gap FVG struktur bawah, default | skip = cukup tidak entry), SMC_BLOCK_FVG (1 = jangan entry kalau ada FVG H1 berlawanan dari tertinggi sampai candle entry, default | 0 = mati), SMC_BLOCK_MODE (any | path), SMC_TRIG (gap = pemicu di tepi gap FVG, default | open2 = di OPEN candle kedua FVG H1), SMC_HEDGE (1 = Long dan Short dipantau dan boleh entry bersamaan, default | 0 = satu setup/posisi dalam satu waktu), SMC_LEGACY (FVG bias lama saat MSS H1: 0 = dibuang | 1 = semua tetap dipakai | 2 = hanya FVG 1 struktur sebelumnya, default), SMC_FVG_AFTER (0 = mati, default | 1 = FVG valid hanya kalau titik tertinggi ada SESUDAH candle ke-3 FVG), SMC_KEEP_ARMED (1 = monitoring M5 lanjut walau MSS H1 terjadi, entry dengan bias sebelumnya, default | 0 = gugur), SMC_FVG_ZONE (0 = sampai tertinggi, default | 1 = FVG hanya di zona swing struktur .. P yang di-break), SMC_WAIT_FVG (0 = FVG tersentuh langsung cari MSS M5, default | 1 = tunggu FVG H1 baru searah, pemicu di wick candle pertamanya), SMC_FVG_VOL (1 = per struktur hanya FVG dengan volume candle ke-2 terbesar, default mati | 0 = semua FVG), SMC_FIB (0 = mati, default; 0.5 = FVG harus di Fibonacci 50%-100%), SMC_FVG_PARTIAL (1 = boleh tertutup sebagian, default | 0 = fresh), SMC_FVG_PREV (1 = FVG struktur sebelumnya juga boleh, default | 0 = hanya struktur saat ini), SMC_FVG_C23 (1 = candle 2 dan 3 FVG harus searah, default mati), SMC_RR_MODE (extend|filter, dipakai bersama SMC_MIN_RR), SMC_H1_BREAK (close|wick), SMC_M5_BREAK (close|wick), SMC_TOUCH (wick|body), SMC_SL_BUFFER_PCT (0), SMC_MIN_RR (0). Data: taruh file TXT Bybit (mis. POLUSDT_5m_....txt) di folder ./data (atau DATA_DIR) -> dibaca langsung,
   dan kalau env SYMBOLS kosong, koin yang diuji = koin yang file TXT-nya ada. Endpoint /struktur.txt = struktur, break, MSS H1 per koin (?coin=XXXUSDT).
 
 backtest_web.py -- NS_MODE=range_h1 (strategi RANGE CANDLE H1, bukan default lagi). RH_STRATEGY=fib (DEFAULT): candle range M + candle inside R (strict inside); tunggu BREAK = close di luar wick M (sweep tidak menggagalkan);
@@ -2669,6 +2669,7 @@ SMC_HEDGE = os.environ.get('SMC_HEDGE', '1').strip() == '1'                # 1 (
 SMC_TRIG = os.environ.get('SMC_TRIG', 'gap').strip().lower()            # gap (default) = di tepi gap FVG | open2 = pemicu monitoring M5 di OPEN candle kedua FVG H1
 SMC_BLOCK_FVG = os.environ.get('SMC_BLOCK_FVG', '1').strip() == '1'        # 1 (default) = sebelum entry, cek H1 dari titik tertinggi sampai candle H1 terakhir yang sudah close: ada FVG BERLAWANAN (Long: bearish) -> JANGAN entry | 0 = tanpa cek
 SMC_BLOCK_MODE = os.environ.get('SMC_BLOCK_MODE', 'any').strip().lower()  # any (default) = FVG lawan di mana pun di rentang itu | path = hanya FVG lawan yang tepi jauhnya masih di depan harga entry (menghalangi jalan ke TP)
+SMC_BLOCK_ACTION = os.environ.get('SMC_BLOCK_ACTION', 'reverse').strip().lower()   # reverse (default) = ada halangan FVG H1: batalkan entry, tunggu harga menyentuh gap FVG halangan -> monitoring M5 LAWAN arah, TP di gap FVG struktur yang lebih bawah | skip = cukup jangan entry
 _SMC_LOG = {}
 
 
@@ -2728,7 +2729,7 @@ def smc_process(symbol, m5df):
     h1 = build_h1(m5df)
     n = len(h1)
     st = dict(smc_struct=0, smc_break=0, smc_mss=0, smc_bias=0, smc_fvg_arm=0, smc_fvg_partial=0, smc_fvg_old=0, smc_cancel_top=0, smc_cancel_bias=0, smc_m5_struct=0, smc_m5_mss=0,
-              smc_invalid=0, smc_extended=0, smc_keep_flip=0, smc_flip_entry=0, smc_blocked=0, smc_hedge_entry=0, smc_legacy_arm=0, smc_legacy_entry=0, smc_wait=0, smc_wait_new=0, smc_wait_cancel=0, smc_pending=0, smc_open=0, signal=0, h1=n)
+              smc_invalid=0, smc_extended=0, smc_keep_flip=0, smc_flip_entry=0, smc_blocked=0, smc_rev_pending=0, smc_rev_cancel=0, smc_rev_arm=0, smc_rev_entry=0, smc_rev_none=0, smc_hedge_entry=0, smc_legacy_arm=0, smc_legacy_entry=0, smc_wait=0, smc_wait_new=0, smc_wait_cancel=0, smc_pending=0, smc_open=0, signal=0, h1=n)
     log = []
     _SMC_LOG[symbol] = dict(log=log, first=None, last=None, n=n)
     cands = []
@@ -2752,12 +2753,13 @@ def smc_process(symbol, m5df):
     binfo = {}
     consumed = set(); fvgs = []; top_h1 = None
     TC = T + H1_MS
+    REVP = {'L': None, 'S': None}
     ARM = {'L': None, 'S': None}; POS = {'L': None, 'S': None}; PEND = {'L': None, 'S': None}; finished = []; legacy = None
 
     def busy(d):
         if SMC_HEDGE:
-            return POS[d] is not None or ARM[d] is not None or PEND[d] is not None
-        return any(POS[x] is not None or ARM[x] is not None or PEND[x] is not None for x in 'LS')
+            return POS[d] is not None or ARM[d] is not None or PEND[d] is not None or REVP[d] is not None
+        return any(POS[x] is not None or ARM[x] is not None or PEND[x] is not None or REVP[x] is not None for x in 'LS')
 
     def make_armed(snap, t):
         bias_ = snap['bias']; Hb5_ = A5[bias_][0]; ob_ = OPP[bias_]
@@ -2832,6 +2834,15 @@ def smc_process(symbol, m5df):
                     out.append(dict(c1=c1, c3=c3, top=trig_lvl, gtop=gtop, top0=gtop0, bot=gbot, fill=(gtop0 - gtop) / (gtop0 - gbot), nst=sum(1 for s__ in chain.structs if s__['s'][0] <= c1),
                                      nall=len(chain.structs), d_top=d_top, d_bot=d_bot, c2vol=(float(V[c1 + 1]) if V is not None else None), ngrp=cnt.get(grp, 0), fib_sw=(int(T[sw[0]]), sw[1]), fib_top=(int(T[top_idx]), fib_t), zone_p=(int(T[pref[0]]), pref[1]), avail=int(T[c3]) + H1_MS, key=key))
         return out, top_h1
+
+    def make_rev_armed(rev, t, ts_t):
+        par = rev['parent']; d2 = rev['dir']; ob = OPP[d2]
+        new = dict(par)
+        for k_ in ('flip', 'legacy', 'new_fvg', 'touch2_ts'):
+            new.pop(k_, None)
+        new.update(bias=d2, t0=t, top_b=rev['tp_b'], top_raw=rev['tp_raw'], top_ts=rev['tp_ts'], touch_ts=ts_t, rev=dict(rev['info'], touch_ts=ts_t),
+                   ch=_SmcChain(A5[ob][0], A5[ob][1], A5[ob][2], start=t, need_close=need5))
+        return new
 
     def apply_events(evs, i):
         nonlocal bias, chain, binfo, legacy
@@ -2942,6 +2953,15 @@ def smc_process(symbol, m5df):
                             ARM[gb] = make_armed(snap, t)
                             st['smc_fvg_arm'] += 1; just[gb] = True
                             st['smc_legacy_arm'] += 1 if is_lg else 0
+            for d in 'LS':                                                # setup balikan: gap FVG halangan tersentuh -> monitoring M5 melawan arah, TP di gap FVG struktur bawah
+                rev = REVP[d]
+                if rev is None:
+                    continue
+                Hb5r, Lb5r = A5[d][0], A5[d][1]
+                if Hb5r[t] >= rev['tp_b']:
+                    st['smc_rev_cancel'] += 1; REVP[d] = None; continue   # harga sudah mencapai TP (gap FVG bawah) sebelum halangan tersentuh -> gugur
+                if POS[d] is None and ARM[d] is None and ts_t >= rev['avail'] and Lb5r[t] <= rev['obs_top']:
+                    ARM[d] = make_rev_armed(rev, t, ts_t); REVP[d] = None; st['smc_rev_arm'] += 1; just[d] = True
             for d in 'LS':                                                # pemicu: wick candle pertama FVG baru tersentuh -> mulai cari struktur + MSS M5
                 pend = PEND[d]
                 if pend is not None and pend['stage'] == 2 and POS[d] is None and ARM[d] is None:
@@ -2967,24 +2987,46 @@ def smc_process(symbol, m5df):
                         ok = (tp < entry < sl) if short else (sl < entry < tp)
                         rr = abs(tp - entry) / abs(entry - sl) if ok else 0.0
                         tp_orig = tp; extended = False
-                        if ok and rr < SMC_MIN_RR and SMC_RR_MODE == 'extend':     # TP dipanjangkan melewati titik tertinggi sampai RR minimal
+                        if ok and rr < SMC_MIN_RR and SMC_RR_MODE == 'extend' and not ar.get('rev'):     # TP dipanjangkan melewati titik tertinggi sampai RR minimal
                             tp = entry - SMC_MIN_RR * abs(entry - sl) if short else entry + SMC_MIN_RR * abs(entry - sl)
                             rr = SMC_MIN_RR; extended = True; st['smc_extended'] += 1
                         if not ok or rr < SMC_MIN_RR:
                             st['smc_invalid'] += 1; ARM[d] = None; break   # TP/SL tidak valid atau RR kurang -> lewati, tunggu FVG berikutnya
-                        if SMC_BLOCK_FVG:                                   # halangan FVG H1: dari titik tertinggi sampai candle H1 terakhir yang sudah close
+                        if SMC_BLOCK_FVG and not ar.get('rev'):             # halangan FVG H1: dari titik tertinggi sampai candle H1 terakhir yang sudah close
                             top_h = int(np.searchsorted(T, ar['top_ts'], side='right')) - 1
                             hl = int(np.searchsorted(TC, ts_t + M5_MS, side='right')) - 1
                             Ho, Lo = A1[OPP[ar['bias']]][0], A1[OPP[ar['bias']]][1]
-                            eb = (1.0 if ar['bias'] == 'L' else -1.0) * entry
-                            blocked = False
+                            sgp = 1.0 if ar['bias'] == 'L' else -1.0
+                            eb = sgp * entry
+                            blocked = False; obs_c = []
+                            m5a = min(int(np.searchsorted(TS5, TC[hl])) if hl >= 0 else 0, t)   # candle M5 sesudah candle H1 terakhir yang close (minimal candle MSS sendiri)
                             for c_ in range(max(top_h, 0), hl - 1):
-                                if Lo[c_ + 2] > Ho[c_] and (SMC_BLOCK_MODE != 'path' or -Ho[c_] > eb):
-                                    blocked = True; break
+                                if Lo[c_ + 2] > Ho[c_]:
+                                    if SMC_BLOCK_MODE != 'path' or -Ho[c_] > eb:
+                                        blocked = True
+                                    top_o = float(Lo[c_ + 2])               # kandidat FVG halangan untuk setup balikan: di atas harga sekarang (ruang lawan) dan belum tersentuh
+                                    if top_o < -eb and (c_ + 2 >= hl or float(Lo[c_ + 3:hl + 1].min()) > top_o) and float(A5[OPP[ar['bias']]][1][m5a:t + 1].min()) > top_o:
+                                        obs_c.append((top_o, c_))
                             if blocked:
-                                st['smc_blocked'] += 1; ARM[d] = None; break   # ada FVG lawan di H1 -> jangan entry
+                                st['smc_blocked'] += 1
+                                d2 = OPP[ar['bias']]; sg2 = sgn(d2); made = False
+                                if SMC_BLOCK_ACTION == 'reverse' and obs_c and REVP[d2] is None and not (POS[d2] is not None or ARM[d2] is not None):
+                                    top_o, c_ = max(obs_c)                 # halangan terdekat di depan harga
+                                    trig0 = ar['trig']['top']
+                                    pool = [f_ for f_ in (fvgs + lg_fvgs) if f_['key'][1] == ar['bias'] and f_['top'] < trig0]
+                                    if pool:
+                                        f2 = max(pool, key=lambda f_: f_['top'])     # FVG struktur berikutnya yang lebih bawah (searah setup awal)
+                                        tp_raw = sgp * f2['top']
+                                        REVP[d2] = dict(parent=ar, dir=d2, obs_top=top_o, avail=int(T[c_ + 2]) + H1_MS, tp_raw=tp_raw, tp_b=sg2 * tp_raw, tp_ts=int(T[f2['c3']]),
+                                                        info=dict(parent_dir=ar['bias'], parent_touch_ts=ar['touch_ts'], obs=(int(T[c_]), int(T[c_ + 1]), int(T[c_ + 2]), sg2 * float(Ho[c_]), sg2 * top_o, sg2 * top_o),
+                                                                  tp=(int(T[f2['c1']]), int(T[f2['c1'] + 1]), int(T[f2['c3']]), sgp * f2['bot'], sgp * f2['gtop'], tp_raw)))
+                                        st['smc_rev_pending'] += 1; made = True
+                                if SMC_BLOCK_ACTION == 'reverse' and not made:
+                                    st['smc_rev_none'] += 1
+                                ARM[d] = None; break                       # ada FVG lawan di H1 -> jangan entry searah
                         st['smc_flip_entry'] += 1 if ar.get('flip') else 0
                         st['smc_legacy_entry'] += 1 if ar.get('legacy') else 0
+                        st['smc_rev_entry'] += 1 if ar.get('rev') else 0
                         sg5 = 1.0 if short else -1.0                   # rantai M5 memakai array dicerminkan terhadap bias -> kembalikan ke harga asli
                         m5s = [dict(p_old=(int(TS5[s_['p_old'][0]]), sg5 * s_['p_old'][1]), p_new=(int(TS5[s_['p_new'][0]]), sg5 * s_['p_new'][1]),
                                     s=(int(TS5[s_['s'][0]]), sg5 * s_['s'][1]), brk=(int(TS5[s_['brk']]) if s_['brk'] is not None else None)) for s_ in ch_.structs]
@@ -2996,7 +3038,7 @@ def smc_process(symbol, m5df):
                         ARM[d] = None; break
     # ---------------- akhir data ----------------
     for d in 'LS':
-        if ARM[d] is not None or PEND[d] is not None:
+        if ARM[d] is not None or PEND[d] is not None or REVP[d] is not None:
             st['smc_pending'] += 1
         if POS[d] is not None:
             POS[d].update(why=None, exit_px=None, exit_ts=None); finished.append(POS[d]); st['smc_open'] += 1
@@ -3017,6 +3059,7 @@ def _smc_block(k, tr):
     gross = tr['r'] + tr['fee_r']
     o = [f"Trade : {k}", f"Coin : {tr['symbol']}", f"Dir : {tr['d']}", f"Hasil bersih : {tr['r']:+.2f}R", f"Hasil kotor : {gross:+.2f}R", f"Fee : {-tr['fee_r']:+.2f}R",
          f"Exit oleh : {tr['why']} kena"]
+    n0 = len(o)
     if bi.get('kind') == 'mss':
         o += [f"1. Bias H1 : {tr['d']} (MSS: swing {g(bi['s'][1])} ({_wib(bi['s'][0])}) di-break close {g(bi['close'])} pada candle {_wib(bi['cts'])})"]
     else:
@@ -3040,6 +3083,14 @@ def _smc_block(k, tr):
     if SMC_FIB > 0:
         o += [f"   Fibonacci : 100% = swing {g(ar['fvg_x']['fib_sw'][1])} ({_wib(ar['fvg_x']['fib_sw'][0])}), 0% = tertinggi {g(ar['fvg_x']['fib_top'][1])} ({_wib(ar['fvg_x']['fib_top'][0])})",
               f"   Gap berada di kedalaman : {ar['fvg_x']['d_top'] * 100:.0f}% sampai {ar['fvg_x']['d_bot'] * 100:.0f}%"]
+    if ar.get('rev'):
+        rv = ar['rev']; nm = lambda x: 'Long' if x == 'L' else 'Short'
+        ob_, tp_ = rv['obs'], rv['tp']
+        o = o[:n0] + [f"0r. SETUP BALIKAN (melawan bias H1 {nm(rv['parent_dir'])}) : setup {nm(rv['parent_dir'])} terhalang FVG H1 berlawanan, jadi entry {tr['d']} saat gap halangan tersentuh",
+                      f"1. Bias H1 : {nm(rv['parent_dir'])}; setup awal {nm(rv['parent_dir'])} mulai dipantau M5 pada {_wib(rv['parent_touch_ts'])} (gap FVG tersentuh)",
+                      f"2. FVG halangan H1 (candle 1 / 2 / 3) : {_wib(ob_[0])} / {_wib(ob_[1])} / {_wib(ob_[2])}", f"   Gap FVG halangan : {g(min(ob_[3], ob_[4]))} sampai {g(max(ob_[3], ob_[4]))}",
+                      f"3. Pemicu = gap FVG halangan tersentuh (M5) : {_wib(rv['touch_ts'])} @ {g(ob_[5])}",
+                      f"4. TP = gap FVG struktur yang lebih bawah (candle 1 / 2 / 3) : {_wib(tp_[0])} / {_wib(tp_[1])} / {_wib(tp_[2])}", f"   Gap FVG TP : {g(min(tp_[3], tp_[4]))} sampai {g(max(tp_[3], tp_[4]))}, level TP {g(tp_[5])}"]
     if p.get('hedge'):
         o += [f"0. Mode HEDGE : saat entry ini, posisi arah lawan ({'Long' if short else 'Short'}) masih terbuka"]
     if ar.get('legacy'):
@@ -3057,7 +3108,7 @@ def _smc_block(k, tr):
               f"     Swing struktur M5 {q} : {_wib(s_['s'][0])} @ {g(s_['s'][1])}"]
     o += [f"6. MSS M5 (close menembus swing {g(p['m5'][-1]['s'][1])}) : {_wib(p['mss_ts'])}, close {g(p['mss_close'])}",
           f"Entry market (close candle MSS) : {g(tr['entry'])}", f"Entry terisi : {_wib(tr['entry_ts'])}",
-          f"SL (ujung MSS) : {g(tr['sl'])} ({_wib(p['sl_ts'])})", f"TP ({'terendah' if short else 'tertinggi'}) : {g(tr['tp'])}" + (f" (DIPANJANGKAN dari {g(p['tp_orig'])} supaya RR 1:{SMC_MIN_RR:g})" if p.get('extended') else ''), f"RR rencana : 1:{tr['rr']:.2f}", f"Jarak SL : {tr['sl_pct']:.2f}%", f"Jarak TP : {tr['tp_pct']:.2f}%"]
+          f"SL (ujung MSS) : {g(tr['sl'])} ({_wib(p['sl_ts'])})", f"TP ({'gap FVG struktur lebih bawah' if ar.get('rev') else ('terendah' if short else 'tertinggi')}) : {g(tr['tp'])}" + (f" (DIPANJANGKAN dari {g(p['tp_orig'])} supaya RR 1:{SMC_MIN_RR:g})" if p.get('extended') else ''), f"RR rencana : 1:{tr['rr']:.2f}", f"Jarak SL : {tr['sl_pct']:.2f}%", f"Jarak TP : {tr['tp_pct']:.2f}%"]
     dm = int((tr['exit_ts'] - tr['entry_ts']) / 60000)
     o += [f"Exit waktu : {_wib(tr['exit_ts'])}", f"Exit harga : {g(tr['exit_px'])}", f"Lama posisi : {dm // 60}j {dm % 60}m", f"Balance setelah : ${tr['bal_after']:.2f}", ""]
     return o
@@ -3094,7 +3145,8 @@ def _smc_funnel(f):
             f"Gap FVG tersentuh -> tunggu FVG H1 baru searah : {f.get('smc_wait', 0)}", f"  FVG H1 baru terbentuk (pemicu dipasang) : {f.get('smc_wait_new', 0)}", f"  gugur: bias H1 berganti (MSS) saat menunggu : {f.get('smc_wait_cancel', 0)}",
             f"Pemicu tersentuh -> cari struktur+MSS M5 : {f.get('smc_fvg_arm', 0)}", f"  di antaranya FVG tertutup sebagian : {f.get('smc_fvg_partial', 0)}", f"  di antaranya FVG dari struktur sebelumnya : {f.get('smc_fvg_old', 0)}", f"  gugur: harga kembali ke titik tertinggi/terendah sebelum MSS : {f.get('smc_cancel_top', 0)}",
             f"  entry saat posisi arah lawan masih terbuka (hedge) : {f.get('smc_hedge_entry', 0)}", f"  di antaranya FVG dari bias sebelumnya (MSS H1) : {f.get('smc_legacy_arm', 0)}", f"  entry dari FVG bias sebelumnya : {f.get('smc_legacy_entry', 0)}", f"  gugur: bias H1 berganti saat mencari : {f.get('smc_cancel_bias', 0)}", f"  MSS H1 terjadi saat monitoring, monitoring dilanjutkan : {f.get('smc_keep_flip', 0)}", f"  entry yang terjadi sesudah MSS H1 (bias sebelumnya) : {f.get('smc_flip_entry', 0)}", f"  masih mencari di akhir data : {f.get('smc_pending', 0)}",
-            f"Struktur M5 terbentuk : {f.get('smc_m5_struct', 0)}", f"MSS M5 terbentuk : {f.get('smc_m5_mss', 0)}", f"  tidak entry karena ada halangan FVG H1 berlawanan : {f.get('smc_blocked', 0)}", f"  dilewati (SL/TP tidak valid atau RR kurang) : {f.get('smc_invalid', 0)}", f"  TP dipanjangkan karena RR di bawah minimal : {f.get('smc_extended', 0)}",
+            f"Struktur M5 terbentuk : {f.get('smc_m5_struct', 0)}", f"MSS M5 terbentuk : {f.get('smc_m5_mss', 0)}", f"  tidak entry karena ada halangan FVG H1 berlawanan : {f.get('smc_blocked', 0)}", f"    setup balikan dipasang (tunggu gap halangan tersentuh) : {f.get('smc_rev_pending', 0)}", f"    tidak ada setup balikan (tak ada halangan di depan harga / tak ada FVG struktur lebih bawah) : {f.get('smc_rev_none', 0)}",
+            f"    balikan gugur (harga mencapai TP lebih dulu) : {f.get('smc_rev_cancel', 0)}", f"    balikan: halangan tersentuh -> cari struktur+MSS M5 : {f.get('smc_rev_arm', 0)}", f"    balikan: entry : {f.get('smc_rev_entry', 0)}", f"  dilewati (SL/TP tidak valid atau RR kurang) : {f.get('smc_invalid', 0)}", f"  TP dipanjangkan karena RR di bawah minimal : {f.get('smc_extended', 0)}",
             f"Entry market : {f.get('signal', 0)}", f"Posisi terbuka di akhir data : {f.get('smc_open', 0)}"]
 
 
