@@ -3,7 +3,8 @@ backtest_web.py -- NS_MODE=fvg_sr (DEFAULT, FVG H1 + SUPPORT/RESISTANCE).
   FVG H1 bullish (low c3 > high c1) -> cari RESISTANCE sebelum FVG yang levelnya di dalam gap -> limit LONG di level itu, SL ujung bawah 2 candle pembentuknya.
   FVG H1 bearish -> cari SUPPORT di dalam gap -> limit SHORT, SL ujung atas 2 candle pembentuknya.
   Resistance = candle bullish lalu bearish (level = high tertinggi keduanya). Support = bearish lalu bullish (level = low terendah keduanya).
-  Env: RR (3), SR_TP (rr = TP 1:RR, default | ext = titik terjauh sejak FVG sampai limit terisi), SR_N (0 = tanpa syarat swing, default; >0 = swing kiri-kanan),
+  Env: RR (2), SR_TP (rr = TP 1:RR, default | ext = titik terjauh sejak FVG sampai limit terisi), SR_N (0 = tanpa syarat swing, default; >0 = swing kiri-kanan),
+  SR_PREV_NO_GAP (1 = 1 candle sebelum candle 1 FVG tidak boleh masuk gap; body = cek body saja; 0 = mati).
   SR_C3_SAME (1 = candle 3 FVG harus searah dengan candle 2). SR_BODY_SCOPE (all | prev). BODY sebelum FVG yang menembus gap harus support/resistance, kalau bukan = setup gagal. Entry Long harus di bawah harga live, Short di atas.
   SR_FRESH (1 = level belum pernah dilewati sebelum FVG), SR_PICK (recent = paling dekat waktunya | first = paling dulu tersentuh),
   SR_ENTRY (wick | body = ujung body), SR_LOOKBACK (500 candle H1), SR_TTL_H (0 = limit menunggu tanpa batas), SR_SL_BUFFER_PCT (0).
@@ -150,7 +151,7 @@ INITIAL_BALANCE  = float(os.environ.get('INITIAL_BALANCE', '100.0'))
 RISK_PCT         = float(os.environ.get('RISK_PCT', '0.01'))
 FEE_ENTRY_PCT    = float(os.environ.get('FEE_ENTRY_PCT', '0.0006'))
 FEE_EXIT_PCT     = float(os.environ.get('FEE_EXIT_PCT', str(0.0006 * 3)))
-RR               = float(os.environ.get('RR', '3'))
+RR               = float(os.environ.get('RR', '2'))
 LEVERAGE         = float(os.environ.get('LEVERAGE', '50'))
 MARGIN_USAGE_CAP = float(os.environ.get('MARGIN_USAGE_CAP', '0.90'))
 _mc = os.environ.get('MAX_CONCURRENT', '').strip().lower()
@@ -3786,6 +3787,7 @@ SR_TTL_H    = int(os.environ.get('SR_TTL_H', '0'))
 SR_SL_BUF   = float(os.environ.get('SR_SL_BUFFER_PCT', '0'))
 SR_BODY_SCOPE = os.environ.get('SR_BODY_SCOPE', 'all').strip().lower()   # all = semua body saat mundur | prev = hanya candle tepat sebelum candle 1 FVG
 SR_C3_SAME = os.environ.get('SR_C3_SAME', '1').strip() == '1'   # 1 = warna candle 3 FVG harus sama dengan candle 2
+SR_PREV_NO_GAP = os.environ.get('SR_PREV_NO_GAP', '1').strip().lower()   # 1/wick = wick 1 candle sebelum candle 1 tidak boleh masuk gap | body = hanya body | 0 = mati
 _SR_LOG = {}
 
 
@@ -3828,7 +3830,7 @@ def fvgsr_process(symbol, m5df):
     h1 = build_h1(m5df)
     T = h1['ts'].values.astype(np.int64)
     O, H, L, C = (h1[x].values.astype(float) for x in ('open', 'high', 'low', 'close'))
-    st = dict(h1=len(h1), sr_fvg=0, sr_nolevel=0, sr_body=0, sr_side=0, sr_c3=0, sr_setup=0, sr_nofill=0, sr_badtp=0, sr_open=0, signal=0)
+    st = dict(h1=len(h1), sr_fvg=0, sr_nolevel=0, sr_body=0, sr_side=0, sr_c3=0, sr_prevgap=0, sr_setup=0, sr_nofill=0, sr_badtp=0, sr_open=0, signal=0)
     cands = []; log = []; _SR_LOG[symbol] = log
     for i in range(2, len(h1)):
         c1 = i - 2
@@ -3844,6 +3846,14 @@ def fvgsr_process(symbol, m5df):
         ev = dict(t=int(T[c1]), short=short, gap=(float(gap_lo), float(gap_hi)), res='tidak ada level di dalam gap'); log.append(ev)
         if SR_C3_SAME and not (C[i] - O[i]) * (C[i - 1] - O[i - 1]) > 0:
             st['sr_c3'] += 1; ev['res'] = 'GAGAL: candle 3 tidak searah dengan candle 2'; continue
+        if SR_PREV_NO_GAP != '0':
+            p0 = c1 - 1
+            if SR_PREV_NO_GAP == 'body':
+                masuk = p0 >= 0 and min(O[p0], C[p0]) < gap_hi and max(O[p0], C[p0]) > gap_lo
+            else:
+                masuk = p0 >= 0 and ((L[p0] < L[c1]) if short else (H[p0] > H[c1]))
+            if p0 < 0 or masuk:
+                st['sr_prevgap'] += 1; ev['res'] = 'GAGAL: 1 candle sebelum candle 1 masuk ke gap'; continue
         found, blocker = _sr_find(short, c1, gap_lo, gap_hi, O, H, L, C)
         if found is None:
             if blocker is not None:
@@ -3910,7 +3920,7 @@ def _sr_block(k, tr):
 
 
 def _sr_funnel(f):
-    return [f"Candle H1 dibaca : {f.get('h1', 0)}", f"FVG H1 ditemukan : {f.get('sr_fvg', 0)}", f"Gagal: candle 3 tidak searah dengan candle 2 : {f.get('sr_c3', 0)}", f"Gagal: body menembus gap dan bukan support/resistance : {f.get('sr_body', 0)}", f"Gagal: level di sisi salah dari harga live : {f.get('sr_side', 0)}", f"Tanpa support/resistance di dalam gap : {f.get('sr_nolevel', 0)}",
+    return [f"Candle H1 dibaca : {f.get('h1', 0)}", f"FVG H1 ditemukan : {f.get('sr_fvg', 0)}", f"Gagal: candle 3 tidak searah dengan candle 2 : {f.get('sr_c3', 0)}", f"Gagal: 1 candle sebelum candle 1 masuk gap : {f.get('sr_prevgap', 0)}", f"Gagal: body menembus gap dan bukan support/resistance : {f.get('sr_body', 0)}", f"Gagal: level di sisi salah dari harga live : {f.get('sr_side', 0)}", f"Tanpa support/resistance di dalam gap : {f.get('sr_nolevel', 0)}",
             f"Setup (limit dipasang) : {f.get('sr_setup', 0)}", f"Limit tidak terisi : {f.get('sr_nofill', 0)}", f"TP tidak valid : {f.get('sr_badtp', 0)}",
             f"Limit terisi : {f.get('signal', 0)}", f"Masih terbuka di akhir data : {f.get('sr_open', 0)}"]
 
