@@ -1,5 +1,14 @@
 """
-backtest_web.py -- NS_MODE=smc_simple (DEFAULT, SMC SEDERHANA).
+backtest_web.py -- NS_MODE=fvg_sr (DEFAULT, FVG H1 + SUPPORT/RESISTANCE).
+  FVG H1 bullish (low c3 > high c1) -> cari RESISTANCE sebelum FVG yang levelnya di dalam gap -> limit LONG di level itu, SL ujung bawah 2 candle pembentuknya.
+  FVG H1 bearish -> cari SUPPORT di dalam gap -> limit SHORT, SL ujung atas 2 candle pembentuknya.
+  Resistance = candle bullish lalu bearish (level = high tertinggi keduanya). Support = bearish lalu bullish (level = low terendah keduanya).
+  Env: RR (3), SR_TP (rr = TP 1:RR, default | ext = titik terjauh sejak FVG sampai limit terisi), SR_N (0 = tanpa syarat swing, default; >0 = swing kiri-kanan),
+  SR_C3_SAME (1 = candle 3 FVG harus searah dengan candle 2). SR_BODY_SCOPE (all | prev). BODY sebelum FVG yang menembus gap harus support/resistance, kalau bukan = setup gagal. Entry Long harus di bawah harga live, Short di atas.
+  SR_FRESH (1 = level belum pernah dilewati sebelum FVG), SR_PICK (recent = paling dekat waktunya | first = paling dulu tersentuh),
+  SR_ENTRY (wick | body = ujung body), SR_LOOKBACK (500 candle H1), SR_TTL_H (0 = limit menunggu tanpa batas), SR_SL_BUFFER_PCT (0).
+
+backtest_web.py -- NS_MODE=smc_simple (SMC SEDERHANA, bukan default lagi).
   H1: struktur = P lama DITEMBUS P baru lewat CLOSE (break, bukan sweep). Swing struktur (titik berlawanan di antara P lama dan P baru) di-break close = MSS -> bias langsung ganti.
   FVG: dari ujung swing struktur saat ini sampai titik tertinggi (Short: terendah), searah bias, belum pernah tersentuh. Gap FVG tersentuh (M5) -> cari struktur + MSS di M5
   (struktur lawan bias, MSS = close menembus swing). MSS M5 terbentuk -> entry MARKET di close candle MSS, SL ujung MSS, TP titik tertinggi (Short: terendah). Satu posisi dalam satu waktu.
@@ -153,7 +162,7 @@ NS_LOOKBACK  = int(os.environ.get('NS_LOOKBACK', 100))     # swing boleh dari N 
 NS_SW_EQUAL  = os.environ.get('NS_SW_EQUAL', 'merge').strip().lower()
 NS_P_EQUAL   = os.environ.get('NS_P_EQUAL', 'merge').strip().lower()
 NS_MSS_REF   = os.environ.get('NS_MSS_REF', 'fractal').strip().lower()
-NS_MODE      = os.environ.get('NS_MODE', 'smc_simple').strip().lower()      # touch (default) = level tersentuh M5 -> MSS | breakout_acuan = break-out -> MSS1 jadi acuan -> MSS2
+NS_MODE      = os.environ.get('NS_MODE', 'fvg_sr').strip().lower()      # touch (default) = level tersentuh M5 -> MSS | breakout_acuan = break-out -> MSS1 jadi acuan -> MSS2
 NS_ENTRY     = os.environ.get('NS_ENTRY', 'bo_bi').strip().lower()     # bo_bi (default) = tunggu ujung MSS break-out lalu break-in, entry market di break-in | mss = entry market langsung di close MSS
 NS_TP        = os.environ.get('NS_TP', 'far').strip().lower()          # far (default) = TP di pergerakan terjauh dari MSS sebelum ujung MSS break-out | rr = TP fix 1:RR
 NS_EXPIRE_MIN = int(os.environ.get('NS_EXPIRE_MIN', 60))             # kadaluarsa (menit) sejak break-out ujung MSS kalau belum break-in
@@ -354,6 +363,9 @@ _coin_res = []
 
 
 def _entry_desc():
+    if NS_MODE == 'fvg_sr':
+        return ('FVG H1 -> resistance (bullish) / support (bearish) di dalam gap -> limit di level itu, SL ujung 2 candle pembentuk level, '
+                + ('TP titik terjauh sejak FVG' if SR_TP == 'ext' else f'TP 1:{RR:g}'))
     if NS_MODE == 'smc_simple':
         return ('gap FVG H1 tersentuh -> struktur + MSS di M5 -> entry MARKET di close candle MSS, SL ujung MSS' + (f' +{SMC_SL_BUF*100:g}%' if SMC_SL_BUF else '')
                 + ', TP titik tertinggi (Short: terendah) sejak ujung swing struktur H1')
@@ -3761,7 +3773,160 @@ def _smcg_funnel(f):
             f"  entry saat posisi arah lawan masih terbuka (hedge) : {f.get('fg_hedge', 0)}", f"Posisi terbuka di akhir data : {f.get('smc_open', 0)}"]
 
 
+# ============================================================
+# FVG H1 + SUPPORT / RESISTANCE (NS_MODE=fvg_sr, DEFAULT)
+# ============================================================
+SR_N        = int(os.environ.get('SR_N', '0'))
+SR_FRESH    = os.environ.get('SR_FRESH', '1').strip() == '1'
+SR_PICK     = os.environ.get('SR_PICK', 'recent').strip().lower()
+SR_ENTRY    = os.environ.get('SR_ENTRY', 'wick').strip().lower()
+SR_TP       = os.environ.get('SR_TP', 'rr').strip().lower()
+SR_LOOKBACK = int(os.environ.get('SR_LOOKBACK', '500'))
+SR_TTL_H    = int(os.environ.get('SR_TTL_H', '0'))
+SR_SL_BUF   = float(os.environ.get('SR_SL_BUFFER_PCT', '0'))
+SR_BODY_SCOPE = os.environ.get('SR_BODY_SCOPE', 'all').strip().lower()   # all = semua body saat mundur | prev = hanya candle tepat sebelum candle 1 FVG
+SR_C3_SAME = os.environ.get('SR_C3_SAME', '1').strip() == '1'   # 1 = warna candle 3 FVG harus sama dengan candle 2
+_SR_LOG = {}
+
+
+def _sr_find(short, c1, gap_lo, gap_hi, O, H, L, C):
+    """Mundur dari candle sebelum FVG. Return ((level, a, b), None) kalau ketemu support (short) / resistance (long) di dalam gap.
+    Kalau lebih dulu ketemu BODY yang menembus gap dan candle itu bukan bagian dari support/resistance yang sah -> setup gagal."""
+    g = -1.0 if short else 1.0
+    hi = -L if short else H                       # ruang cermin untuk short: selalu mencari 'resistance'
+    o_, c_ = g * O, g * C
+    lo_gap, hi_gap = sorted((g * gap_lo, g * gap_hi))
+
+    def check(a):
+        b = a + 1
+        if a < 0 or b >= c1 or not (c_[a] > o_[a] and c_[b] < o_[b]):
+            return None
+        m = a if hi[a] >= hi[b] else b
+        lvl = float(hi[m]) if SR_ENTRY != 'body' else float(max(c_[a], o_[b]))
+        if not (lo_gap <= lvl <= hi_gap):
+            return None
+        if SR_N > 0 and (m - SR_N < 0 or m + SR_N >= c1 or hi[m - SR_N:m + SR_N + 1].max() > hi[m]):
+            return None
+        if SR_FRESH and b + 1 < c1 and hi[b + 1:c1].max() > lvl:
+            return None
+        return lvl, a, b
+
+    for k in range(c1 - 1, max(-1, c1 - 1 - SR_LOOKBACK), -1):
+        for a in (k, k - 1):                      # pasangan yang memuat candle k
+            r = check(a)
+            if r is not None:
+                return (g * r[0], r[1], r[2]), None
+        if (SR_BODY_SCOPE != 'prev' or k == c1 - 1) and min(o_[k], c_[k]) < hi_gap and max(o_[k], c_[k]) > lo_gap:
+            return None, k                        # body menembus gap dan bukan support/resistance
+    return None, None
+
+
+def fvgsr_process(symbol, m5df):
+    m5df = m5df.sort_values('ts').reset_index(drop=True)
+    TS5 = m5df['ts'].values.astype(np.int64)
+    H5 = m5df['high'].values.astype(float); L5 = m5df['low'].values.astype(float)
+    h1 = build_h1(m5df)
+    T = h1['ts'].values.astype(np.int64)
+    O, H, L, C = (h1[x].values.astype(float) for x in ('open', 'high', 'low', 'close'))
+    st = dict(h1=len(h1), sr_fvg=0, sr_nolevel=0, sr_body=0, sr_side=0, sr_c3=0, sr_setup=0, sr_nofill=0, sr_badtp=0, sr_open=0, signal=0)
+    cands = []; log = []; _SR_LOG[symbol] = log
+    for i in range(2, len(h1)):
+        c1 = i - 2
+        if T[i] - T[c1] != 2 * H1_MS:                      # ada jam yang hilang
+            continue
+        if L[i] > H[c1]:
+            short, gap_lo, gap_hi = False, H[c1], L[i]
+        elif H[i] < L[c1]:
+            short, gap_lo, gap_hi = True, H[i], L[c1]
+        else:
+            continue
+        st['sr_fvg'] += 1
+        ev = dict(t=int(T[c1]), short=short, gap=(float(gap_lo), float(gap_hi)), res='tidak ada level di dalam gap'); log.append(ev)
+        if SR_C3_SAME and not (C[i] - O[i]) * (C[i - 1] - O[i - 1]) > 0:
+            st['sr_c3'] += 1; ev['res'] = 'GAGAL: candle 3 tidak searah dengan candle 2'; continue
+        found, blocker = _sr_find(short, c1, gap_lo, gap_hi, O, H, L, C)
+        if found is None:
+            if blocker is not None:
+                st['sr_body'] += 1; ev['res'] = f"GAGAL: body candle {_wib(int(T[blocker]))} menembus gap dan bukan {'support' if short else 'resistance'}"
+            else:
+                st['sr_nolevel'] += 1
+            continue
+        entry, a, b = found
+        sl = float(max(H[a], H[b])) * (1 + SR_SL_BUF) if short else float(min(L[a], L[b])) * (1 - SR_SL_BUF)
+        dist = (sl - entry) if short else (entry - sl)
+        if dist <= 0:
+            st['sr_nolevel'] += 1; continue
+        live = float(C[i])                                  # harga saat limit dipasang (close candle 3)
+        if (entry <= live) if short else (entry >= live):
+            st['sr_side'] += 1; ev['res'] = f"GAGAL: level {entry:.8g} di sisi salah dari harga live {live:.8g}"; continue
+        st['sr_setup'] += 1; ev['res'] = f"level {entry:.8g}, SL {sl:.8g}"
+        place = int(T[i]) + H1_MS
+        start = int(np.searchsorted(TS5, place))
+        fill = _first_idx(H5 if short else L5, start, entry, short)
+        if fill is None or (SR_TTL_H > 0 and TS5[fill] >= place + SR_TTL_H * H1_MS):
+            st['sr_nofill'] += 1; ev['res'] += ' -> tidak terisi'; continue
+        if SR_TP == 'ext':
+            ext = float(L[i]) if short else float(H[i])
+            if fill > start:
+                ext = min(ext, float(L5[start:fill].min())) if short else max(ext, float(H5[start:fill].max()))
+            tp = ext
+        else:
+            tp = entry - RR * dist if short else entry + RR * dist
+        if (tp >= entry) if short else (tp <= entry):
+            st['sr_badtp'] += 1; continue
+        why = xp = xts = None
+        for k in range(fill, len(TS5)):                    # candle terisi: hanya SL yang dicek (urutan di dalam candle tidak diketahui)
+            if (H5[k] >= sl) if short else (L5[k] <= sl):
+                why, xp = 'SL', sl
+            elif k > fill and ((L5[k] <= tp) if short else (H5[k] >= tp)):
+                why, xp = 'TP', tp
+            if why:
+                xts = int(TS5[k]) + M5_MS; break
+        if why is None:
+            st['sr_open'] += 1
+        st['signal'] += 1
+        gross = None if why is None else (((entry - xp) if short else (xp - entry)) / dist)
+        ev['res'] += f" -> terisi, {why or 'masih terbuka'}"
+        cands.append(dict(symbol=symbol, sup=not short, d='Short' if short else 'Long', mode='fvg_sr', entry=entry, sl=sl, tp=tp, dist=dist,
+                          rr=abs(tp - entry) / dist, gross_r=gross, why=why, exit_px=xp, exit_ts=xts, entry_ts=int(TS5[fill]), place_ts=place,
+                          c_ts=(int(T[c1]), int(T[c1 + 1]), int(T[i])), gap=(float(gap_lo), float(gap_hi)), sr_ts=(int(T[a]), int(T[b])),
+                          sr_hl=((float(H[a]), float(L[a])), (float(H[b]), float(L[b])))))
+    return cands, st
+
+
+def _sr_block(k, tr):
+    nm = 'Support' if tr['d'] == 'Short' else 'Resistance'
+    (h1_, l1_), (h2_, l2_) = tr['sr_hl']
+    dm = int((tr['exit_ts'] - tr['entry_ts']) / 60000)
+    return [f"Trade : {k}", f"Coin : {tr['symbol']}", f"Dir : {tr['d']}", f"Hasil bersih : {tr['r']:+.2f}R", f"Hasil kotor : {tr['r'] + tr['fee_r']:+.2f}R",
+            f"Fee : {-tr['fee_r']:+.2f}R", f"Exit oleh : {tr['why']} kena",
+            f"FVG {'bearish' if tr['d'] == 'Short' else 'bullish'} candle 1 : {_wib(tr['c_ts'][0])}", f"FVG candle 2 : {_wib(tr['c_ts'][1])}", f"FVG candle 3 : {_wib(tr['c_ts'][2])}",
+            f"Gap FVG : {tr['gap'][0]:.8g} sampai {tr['gap'][1]:.8g}",
+            f"{nm} candle 1 : {_wib(tr['sr_ts'][0])}, high {h1_:.8g}, low {l1_:.8g}", f"{nm} candle 2 : {_wib(tr['sr_ts'][1])}, high {h2_:.8g}, low {l2_:.8g}",
+            f"Limit dipasang : {_wib(tr['place_ts'])}", f"Limit terisi : {_wib(tr['entry_ts'])}", f"Entry ({nm.lower()}) : {tr['entry']:.8g}",
+            f"SL : {tr['sl']:.8g}", f"TP : {tr['tp']:.8g}", f"RR rencana : 1:{tr['rr']:.2f}", f"Jarak SL : {tr['dist'] / tr['entry'] * 100:.2f}%",
+            f"Exit waktu : {_wib(tr['exit_ts'])}", f"Exit harga : {tr['exit_px']:.8g}", f"Lama posisi : {dm // 60}j {dm % 60}m",
+            f"Balance setelah : ${tr['bal_after']:.2f}", ""]
+
+
+def _sr_funnel(f):
+    return [f"Candle H1 dibaca : {f.get('h1', 0)}", f"FVG H1 ditemukan : {f.get('sr_fvg', 0)}", f"Gagal: candle 3 tidak searah dengan candle 2 : {f.get('sr_c3', 0)}", f"Gagal: body menembus gap dan bukan support/resistance : {f.get('sr_body', 0)}", f"Gagal: level di sisi salah dari harga live : {f.get('sr_side', 0)}", f"Tanpa support/resistance di dalam gap : {f.get('sr_nolevel', 0)}",
+            f"Setup (limit dipasang) : {f.get('sr_setup', 0)}", f"Limit tidak terisi : {f.get('sr_nofill', 0)}", f"TP tidak valid : {f.get('sr_badtp', 0)}",
+            f"Limit terisi : {f.get('signal', 0)}", f"Masih terbuka di akhir data : {f.get('sr_open', 0)}"]
+
+
+def _sr_struct_txt(only=None):
+    o = ["DAFTAR FVG H1 dan support/resistance di dalam gap. Waktu = WIB (jam buka candle 1 FVG).", ""]
+    for sy in ([only] if only else list(_SR_LOG)):
+        for q, e in enumerate(_SR_LOG.get(sy, []), 1):
+            o += [f"FVG : {q}", f"Coin : {sy}", f"Jenis : {'bearish' if e['short'] else 'bullish'}", f"Candle 1 : {_wib(e['t'])}",
+                  f"Gap : {e['gap'][0]:.8g} sampai {e['gap'][1]:.8g}", f"Hasil : {e['res']}", ""]
+    return '\n'.join(o).encode('utf-8')
+
+
 def process_coin(symbol, m5df):
+    if NS_MODE == 'fvg_sr':
+        return fvgsr_process(symbol, m5df)
     if NS_MODE == 'smc_simple':
         return (smcg_process if SMC_ENGINE == 'fvg2' else (smcf_process if SMC_ENGINE == 'fvg' else smc_process))(symbol, m5df)
     if NS_MODE == 'range_h1':
@@ -4101,7 +4266,9 @@ def _run():
                 "break-out body -> MSS pertama (acuan) -> acuan tersentuh -> MSS kedua")
         if NS_MODE == 'smc_simple':
             alur = "H1: struktur (P ditembus P baru via close) -> swing di-break = MSS = ganti bias -> FVG dari swing sampai tertinggi"
-        _log_msg(f"   Mode {NS_MODE}: {'' if NS_MODE in ('mss_only', 'fibo_bos', 'mss_flip', 'bias_sweep', 'range_h1', 'smc_simple') else f'level awal H1 (tanpa FVG, filter ujung wick {NS_LV_N} kiri-kanan) -> '}{alur} -> {_entry_desc()}. "
+        if NS_MODE == 'fvg_sr':
+            alur = 'H1: FVG + support/resistance di dalam gap'
+        _log_msg(f"   Mode {NS_MODE}: {'' if NS_MODE in ('mss_only', 'fibo_bos', 'mss_flip', 'bias_sweep', 'range_h1', 'smc_simple', 'fvg_sr') else f'level awal H1 (tanpa FVG, filter ujung wick {NS_LV_N} kiri-kanan) -> '}{alur} -> {_entry_desc()}. "
                  f"Risk {RISK_PCT*100:.1f}%/trade, leverage {LEVERAGE:g}x, slot {'tanpa batas' if MAX_CONCURRENT == float('inf') else int(MAX_CONCURRENT)}.")
         all_c = []; tot = {}; done_syms = []
         for symbol in SYMBOLS:
@@ -4113,7 +4280,9 @@ def _run():
             all_c.extend(cands); done_syms.append(symbol)
             for k, v in st.items():
                 tot[k] = tot.get(k, 0) + v
-            if NS_MODE == 'smc_simple':
+            if NS_MODE == 'fvg_sr':
+                _log_msg(f"   ✅ {symbol}: {len(df):,} candle M5, FVG {st['sr_fvg']}, setup {st['sr_setup']}, terisi {len(cands)}.")
+            elif NS_MODE == 'smc_simple':
                 if SMC_ENGINE in ('fvg', 'fvg2'):
                     _log_msg(f"   ✅ {symbol}: {len(df):,} candle M5, FVG H1 {st['fe_fvg']}, pemicu M5 {st['fe_trig']} (balikan {st['fe_trig_rev']}), halangan ditandai {st['fe_block']}, MSS M5 {st['smc_m5_mss']} -> {len(cands)} entry.")
                 else:
@@ -4295,6 +4464,8 @@ def _fibo_block(k, tr):
 
 
 def _struct_txt(only=None):
+    if NS_MODE == 'fvg_sr':
+        return _sr_struct_txt(only)
     if NS_MODE == 'smc_simple':
         return _smc_struct_txt(only)
     if NS_MODE == 'range_h1':
@@ -4353,6 +4524,8 @@ def _trades_txt():
         return ('Belum ada trade (backtest masih berjalan atau tidak ada sinyal).\n' if phase != 'done' else 'Tidak ada trade.\n').encode('utf-8')
     out = []
     for k, tr in enumerate(trades, 1):
+        if tr.get('mode') == 'fvg_sr':
+            out += _sr_block(k, tr); continue
         if tr.get('mode') == 'smc':
             out += _smc_block(k, tr); continue
         if tr.get('mode') == 'smcf':
@@ -4388,6 +4561,8 @@ def _trades_txt():
 
 
 def _funnel_lines(f):
+    if NS_MODE == 'fvg_sr':
+        return _sr_funnel(f)
     if NS_MODE == 'smc_simple':
         return _smc_funnel(f)
     if NS_MODE == 'range_h1':
@@ -4440,11 +4615,11 @@ def _ringkasan_txt():
         return f'Backtest belum selesai (status: {phase}).\n'.encode('utf-8')
     o = [f"RINGKASAN BACKTEST {NS_MODE}", f"Periode : {BACKTEST_START_DATE} s/d {BACKTEST_END_DATE}", f"Koin : {len(SYMBOLS)}", *([f"Mode akun : TERPISAH per koin, modal ${INITIAL_BALANCE:g} masing-masing (total modal ${s.get('modal_total', 0):.0f}); angka di bawah = penjumlahan semua koin, Max drawdown = terburuk di antara koin"] if SEPARATE_COINS else []),
          f"Total trade : {s['n_trades']}", f"Menang / Kalah : {s['n_win']} / {s['n_loss']}", f"Win rate : {s['wr']:.1f}%",
-         f"Total R : {s['total_r']:.2f}", f"Rata-rata R : {s['avg_r']:.2f}", (f"Total R kotor (sebelum fee) : {s.get('gross_r',0):.2f}" if NS_MODE in ('mss_flip', 'bias_sweep', 'range_h1', 'smc_simple') else f"Rata-rata RR target : 1:{s.get('avg_rr',0):.2f}"), (f"Total fee : -{s.get('fee_r',0):.2f}R" if NS_MODE in ('mss_flip', 'bias_sweep', 'range_h1', 'smc_simple') else ""), (f"Rata-rata jarak SL : {s.get('avg_dist_pct',0):.2f}% dari entry" if NS_MODE in ('mss_flip', 'bias_sweep', 'range_h1', 'smc_simple') else ""), f"Balance awal : ${s.get('modal_total', INITIAL_BALANCE) if SEPARATE_COINS else INITIAL_BALANCE:.2f}" + (" (total semua koin)" if SEPARATE_COINS else ""),
+         f"Total R : {s['total_r']:.2f}", f"Rata-rata R : {s['avg_r']:.2f}", (f"Total R kotor (sebelum fee) : {s.get('gross_r',0):.2f}" if NS_MODE in ('mss_flip', 'bias_sweep', 'range_h1', 'smc_simple', 'fvg_sr') else f"Rata-rata RR target : 1:{s.get('avg_rr',0):.2f}"), (f"Total fee : -{s.get('fee_r',0):.2f}R" if NS_MODE in ('mss_flip', 'bias_sweep', 'range_h1', 'smc_simple', 'fvg_sr') else ""), (f"Rata-rata jarak SL : {s.get('avg_dist_pct',0):.2f}% dari entry" if NS_MODE in ('mss_flip', 'bias_sweep', 'range_h1', 'smc_simple', 'fvg_sr') else ""), f"Balance awal : ${s.get('modal_total', INITIAL_BALANCE) if SEPARATE_COINS else INITIAL_BALANCE:.2f}" + (" (total semua koin)" if SEPARATE_COINS else ""),
          f"Balance akhir : ${s['final_balance']:.2f}", f"ROI : {s['roi']:+.1f}%", f"Max drawdown : {s['mdd']:.1f}%",
          f"Rata-rata growth per bulan : {avg:+.2f}%", "", "FUNNEL",
          ] + _funnel_lines(f) + _rh_exit_lines(trs) + [
-         ] + ([] if NS_MODE in ('fibo_bos', 'mss_flip', 'bias_sweep', 'range_h1', 'smc_simple') else [f"Dibuang: TP tidak valid (di sisi salah dari entry) : {f.get('tp_invalid',0)}"] if NS_MODE == 'mss_only' else [f"Ujung MSS tak pernah break-out : {f.get('no_bo',0)}", f"Kadaluarsa (tak break-in dlm {NS_EXPIRE_MIN} menit) : {f.get('expired',0)}", f"Dibuang: entry sudah lewat titik TP terjauh : {f.get('tp_invalid',0)}"]) + [
+         ] + ([] if NS_MODE in ('fibo_bos', 'mss_flip', 'bias_sweep', 'range_h1', 'smc_simple', 'fvg_sr') else [f"Dibuang: TP tidak valid (di sisi salah dari entry) : {f.get('tp_invalid',0)}"] if NS_MODE == 'mss_only' else [f"Ujung MSS tak pernah break-out : {f.get('no_bo',0)}", f"Kadaluarsa (tak break-in dlm {NS_EXPIRE_MIN} menit) : {f.get('expired',0)}", f"Dibuang: entry sudah lewat titik TP terjauh : {f.get('tp_invalid',0)}"]) + [
          f"Sinyal kembar dilewati : {f.get('dup',0)}", f"Dilewati posisi searah masih terbuka : {f.get('open_same',0)}",
          f"Dilewati batas slot : {f.get('slot',0)}", f"Dilewati margin kurang : {f.get('margin',0)}",
          f"Posisi belum selesai di akhir data : {f.get('terbuka',0)}", "", "PER BULAN (basis waktu exit, WIB" + ("; gabungan semua koin, balance = total semua akun)" if SEPARATE_COINS else ")")]
@@ -4480,7 +4655,7 @@ def _render_html():
     refresh = '<meta http-equiv="refresh" content="8">' if phase == 'running' else ''
     st_txt = {'running': '⏳ Berjalan...', 'done': '✅ Selesai', 'error': '❌ Error (lihat log)'}.get(phase, phase)
     body = [f"<h2>Backtest {NS_MODE}</h2><p>{st_txt} — {len(SYMBOLS)} koin, {BACKTEST_START_DATE} s/d {BACKTEST_END_DATE}</p>"
-            + ((_rh_note() if NS_MODE == 'range_h1' else (_smc_note() if NS_MODE == 'smc_simple' else None)) or ((f"<div class='note'>Mode <b>bias_sweep</b> (TF {BS_TF}m): struktur P → <b>MSS</b> = bias → low tersentuh → <b>MSS di M5</b> → " if BS_ENTRY == 'mss_m5' else f"<div class='note'>Mode <b>bias_sweep</b> (TF {BS_TF}m): struktur P → <b>MSS</b> = bias → sweep + engulfing di range → limit 50% body → ") if NS_MODE == 'bias_sweep' else "<div class='note'>Mode <b>mss_flip</b> (M5 saja): struktur P → <b>MSS</b> → " if NS_MODE == 'mss_flip' else
+            + ((f"<div class='note'>Mode <b>fvg_sr</b>: " if NS_MODE == 'fvg_sr' else None) or (_rh_note() if NS_MODE == 'range_h1' else (_smc_note() if NS_MODE == 'smc_simple' else None)) or ((f"<div class='note'>Mode <b>bias_sweep</b> (TF {BS_TF}m): struktur P → <b>MSS</b> = bias → low tersentuh → <b>MSS di M5</b> → " if BS_ENTRY == 'mss_m5' else f"<div class='note'>Mode <b>bias_sweep</b> (TF {BS_TF}m): struktur P → <b>MSS</b> = bias → sweep + engulfing di range → limit 50% body → ") if NS_MODE == 'bias_sweep' else "<div class='note'>Mode <b>mss_flip</b> (M5 saja): struktur P → <b>MSS</b> → " if NS_MODE == 'mss_flip' else
                "<div class='note'>Mode <b>mss_only</b>: murni M5, tanpa level H1 → cari <b>MSS</b> → " if NS_MODE == 'mss_only' else
                "<div class='note'>Mode <b>fibo_bos</b> (M5 saja): " if NS_MODE == 'fibo_bos' else
                f"<div class='note'>Level awal H1 (tanpa FVG, ujung wick {NS_LV_N} kiri-kanan) = <b>acuan</b> → tersentuh di M5 → cari <b>MSS</b> → "
@@ -4496,7 +4671,9 @@ def _render_html():
                     f"<div class='c'><span>Balance</span><b>${s['final_balance']:.2f}</b></div>"
                     f"<div class='c'><span>Max DD</span><b>{s['mdd']:.1f}%</b></div></div>")
         body.append(f"<p><a href='/trades.txt' download='trades_{NS_MODE}.txt'>⬇️ Download trades.txt</a> &nbsp; <a href='/ringkasan.txt' download='ringkasan_{NS_MODE}.txt'>⬇️ Download ringkasan.txt</a> &nbsp; <a href='/struktur.txt' download='struktur_h1_{NS_MODE}.txt'>⬇️ Download struktur H1</a></p><p class='small'><a href='/trades.txt?view=1'>👁 lihat trades</a> &nbsp; <a href='/ringkasan.txt?view=1'>👁 lihat ringkasan</a> &nbsp; <a href='/struktur.txt?view=1'>👁 lihat struktur H1</a> &nbsp; <a href='/logs'>📜 logs</a></p>")
-        if NS_MODE == 'smc_simple':
+        if NS_MODE == 'fvg_sr':
+            chain = f"FVG {f.get('sr_fvg',0)} → ada level {f.get('sr_setup',0)} → terisi {f.get('signal',0)}"
+        elif NS_MODE == 'smc_simple':
             chain = (f"Struktur H1 {f.get('smc_struct',0)} → MSS H1 {f.get('smc_mss',0)} → gap FVG tersentuh {f.get('smc_fvg_arm',0)} (gugur top {f.get('smc_cancel_top',0)}, bias ganti {f.get('smc_cancel_bias',0)}) → "
                      f"struktur M5 {f.get('smc_m5_struct',0)} → MSS M5 {f.get('smc_m5_mss',0)} → entry {f.get('signal',0)}")
         elif NS_MODE == 'range_h1':
