@@ -6,7 +6,7 @@ backtest_web.py -- NS_MODE=fvg_sr (DEFAULT, FVG H1 + SUPPORT/RESISTANCE).
   Env: RR (3), SR_TP (rr = TP 1:RR, default | ext = titik terjauh sejak FVG sampai limit terisi), SR_N (0 = tanpa syarat swing, default; >0 = swing kiri-kanan),
   SR_PREV_NO_GAP (1 = 1 candle sebelum candle 1 FVG tidak boleh masuk gap; body = cek body saja; 0 = mati).
   SR_CONFIRM (1 = level disentuh H1 -> candle searah -> di-engulfing candle searah (close lewati wick) -> limit di ujung wick candle acuan, SL wick seberangnya;
-  0 = limit langsung di level). SR_SL (ext = SL di titik terjauh sejak level tersentuh sampai engulfing, default | a = wick candle acuan). SR_ENG_LEVEL (0 = mati, default | 1 = close engulfing harus di atas resistance / di bawah support). SR_ENG_NEXT (bull, default | adjacent = engulfing harus candle tepat sesudah acuan | lock = candle searah pertama dikunci).
+  0 = limit langsung di level). SR_SL (ext = SL di titik terjauh sejak level tersentuh sampai engulfing, default | a = wick candle acuan). SR_ENG_LEVEL (0 = mati, default | 1 = close engulfing harus di atas resistance / di bawah support). SR_ENG_NEXT (acak = candle mana pun yang meng-engulfing candle sebelumnya, default | bull | adjacent = engulfing harus candle tepat sesudah acuan | lock = candle searah pertama dikunci).
   SR_ALL (0 = hanya level yang paling dekat waktunya dengan FVG, default | 1 = semua level di area gap).
   SR_C3_SAME (1 = candle 3 FVG harus searah dengan candle 2). SR_BODY_SCOPE (all | prev). BODY sebelum FVG yang menembus gap harus support/resistance, kalau bukan = setup gagal. Entry Long harus di bawah harga live, Short di atas.
   SR_FRESH (1 = level belum pernah dilewati sebelum FVG), SR_PICK (recent = paling dekat waktunya | first = paling dulu tersentuh),
@@ -171,7 +171,7 @@ NS_ENTRY     = os.environ.get('NS_ENTRY', 'bo_bi').strip().lower()     # bo_bi (
 NS_TP        = os.environ.get('NS_TP', 'far').strip().lower()          # far (default) = TP di pergerakan terjauh dari MSS sebelum ujung MSS break-out | rr = TP fix 1:RR
 NS_EXPIRE_MIN = int(os.environ.get('NS_EXPIRE_MIN', 60))             # kadaluarsa (menit) sejak break-out ujung MSS kalau belum break-in
 SEPARATE_COINS  = os.environ.get('SEPARATE_COINS', '1').strip() not in ('0', 'false', 'no')   # 1 (default) = backtest TERPISAH per koin, modal INITIAL_BALANCE sendiri-sendiri | 0 = satu akun gabungan (saldo, margin, slot dipakai bersama)
-ONE_POS_PER_DIR = os.environ.get('ONE_POS_PER_DIR', '0' if NS_MODE == 'range_h1' else '1').strip() not in ('0', 'false', 'no')   # 1 posisi per arah per koin (sinyal searah dilewati selama posisi terbuka)
+ONE_POS_PER_DIR = os.environ.get('ONE_POS_PER_DIR', '0' if NS_MODE in ('range_h1', 'fvg_sr') else '1').strip() not in ('0', 'false', 'no')   # 1 posisi per arah per koin (sinyal searah dilewati selama posisi terbuka)
 
 # ---- RANGE CANDLE H1 (NS_MODE=range_h1, DEFAULT) ----
 RH_SL_BUF         = float(os.environ.get('RH_SL_BUFFER_PCT', '0.005'))     # SL = ujung wick candle sweep +/- buffer ini (0.005 = 0.5%) ke arah menjauh dari entry
@@ -368,7 +368,7 @@ _coin_res = []
 
 def _entry_desc():
     if NS_MODE == 'fvg_sr':
-        return ('FVG H1 -> resistance (bullish) / support (bearish) di dalam gap -> ' + (('candle sentuh melawan arah + candle searah close di luar level -> limit, ' if SR_CONF_MODE == 'reversal' else 'tunggu sentuh + engulfing H1 -> limit, ') if SR_CONFIRM else 'limit di level, ')
+        return ('FVG H1 -> resistance (bullish) / support (bearish) di dalam gap -> ' + (('searah EMA200 -> FVG M5 memantul -> entry MELAWAN arah FVG, ' if SR_CONF_MODE == 'riset' else 'level dijebol body lalu disentuh 2x -> entry terbalik, ' if SR_CONF_MODE == 'balik' else 'entry di close candle pertama di luar level, ' if SR_CONF_MODE == 'direct' else 'candle sentuh melawan arah + candle searah close di luar level -> limit, ' if SR_CONF_MODE == 'reversal' else 'tunggu sentuh + engulfing H1 -> limit, ') if SR_CONFIRM else 'limit di level, ')
                 + ('TP titik terjauh sejak FVG' if SR_TP == 'ext' else f'TP 1:{RR:g}'))
     if NS_MODE == 'smc_simple':
         return ('gap FVG H1 tersentuh -> struktur + MSS di M5 -> entry MARKET di close candle MSS, SL ujung MSS' + (f' +{SMC_SL_BUF*100:g}%' if SMC_SL_BUF else '')
@@ -3792,13 +3792,16 @@ SR_BODY_SCOPE = os.environ.get('SR_BODY_SCOPE', 'all').strip().lower()   # all =
 SR_C3_SAME = os.environ.get('SR_C3_SAME', '1').strip() == '1'   # 1 = warna candle 3 FVG harus sama dengan candle 2
 SR_PREV_NO_GAP = os.environ.get('SR_PREV_NO_GAP', '1').strip().lower()   # 1/wick = wick 1 candle sebelum candle 1 tidak boleh masuk gap | body = hanya body | 0 = mati
 SR_CONFIRM = os.environ.get('SR_CONFIRM', '1').strip() == '1'   # 1 = tunggu sentuh level di H1 -> candle searah -> di-engulfing candle searah
-SR_ENG_NEXT = os.environ.get('SR_ENG_NEXT', 'bull').strip().lower()  # bull = candle searah berikutnya (candle lawan di antaranya boleh) | adjacent = harus tepat candle sesudahnya
+SR_ENG_NEXT = os.environ.get('SR_ENG_NEXT', 'acak').strip().lower()  # bull = candle searah berikutnya (candle lawan di antaranya boleh) | adjacent = harus tepat candle sesudahnya
 SR_SL = os.environ.get('SR_SL', 'ext').strip().lower()   # ext = titik terjauh dari candle sentuh s/d engulfing | a = wick candle acuan
 SR_ENTRY_AT = os.environ.get('SR_ENTRY_AT', 'close').strip().lower()   # close = close candle yang di-engulfing | wick = ujung wick-nya
-SR_ALL = os.environ.get('SR_ALL', '0').strip() == '1'   # 1 = semua support/resistance di area gap dipakai | 0 = hanya yang paling baru
+SR_ALL = os.environ.get('SR_ALL', '1').strip() == '1'   # 1 = semua support/resistance di area gap dipakai | 0 = hanya yang paling baru
 SR_ENG_LEVEL = os.environ.get('SR_ENG_LEVEL', '0').strip() == '1'   # 1 = close engulfing harus di atas resistance (Long) / di bawah support (Short)
-SR_CONF_MODE = os.environ.get('SR_CONF_MODE', 'engulf').strip().lower()  # reversal = candle sentuh melawan arah + candle berikutnya searah close di luar level | engulf = cara lama
+SR_CONF_MODE = os.environ.get('SR_CONF_MODE', 'riset').strip().lower()  # reversal = candle sentuh melawan arah + candle berikutnya searah close di luar level | engulf = cara lama
 SR_REV_ENTRY = os.environ.get('SR_REV_ENTRY', 'level').strip().lower()     # level = limit di level (retest) | wick = ujung wick candle sentuh | close = close candle sentuh
+SR_TOUCH = os.environ.get('SR_TOUCH', 'wick').strip().lower()   # wall = body boleh masuk level asal close tidak jebol dinding (wick terjauh pasangan S/R), tunggu close keluar level | wick = sentuhan pertama harus wick saja & close di luar level, kalau tidak gugur | any = bebas
+SR_BALIK_TOUCH = os.environ.get('SR_BALIK_TOUCH', 'any').strip().lower()  # mode balik: any = sentuhan bebas | close = candle sentuh harus tetap close di sisi jebolan, kalau tidak gugur
+SR_BALIK_T1 = os.environ.get('SR_BALIK_T1', 'wick').strip().lower()  # sentuhan pertama: wick = harus wick saja, kalau tidak gugur | wait = tunggu sampai ada yang wick | any = bebas
 _SR_LOG = {}
 
 
@@ -3824,10 +3827,23 @@ def _sr_confirm(short, i, level, sr_sl, O, H, L, C):
         if touch is None:
             if not ((H[k] >= level) if short else (L[k] <= level)):
                 continue
+            if SR_TOUCH == 'wick' and not (g * (O[k] - level) > 0 and g * (C[k] - level) > 0):
+                return None, 'gagal_wick'
             touch = k
+            if SR_CONF_MODE == 'reject':                  # candle penolakan itu sendiri jadi konfirmasi
+                return (k, k, k), None
         if g * (C[k] - sr_sl) < 0:                       # H1 close menembus ujung support/resistance -> batal
             return None, 'batal'
+        if SR_TOUCH == 'wall' and not g * (C[k] - level) > 0:    # close masih di dalam level: tunggu close keluar
+            a = None
+            continue
+        if SR_CONF_MODE == 'direct':                      # close di luar level = langsung entry
+            return (touch, touch, k), None
         searah = g * (C[k] - O[k]) > 0
+        if SR_ENG_NEXT == 'acak':                         # candle searah mana pun sesudah sentuhan yang close melewati wick candle tepat sebelumnya
+            if k > touch and searah and ((C[k] < L[k - 1]) if short else (C[k] > H[k - 1])):
+                return (touch, k - 1, k), None
+            continue
         if SR_ENG_NEXT == 'lock' and a is not None:      # candle searah pertama dikunci: hanya 1 candle sesudahnya yang boleh engulfing
             if searah and ((C[k] < L[a]) if short else (C[k] > H[a])):
                 return (touch, a, k), None
@@ -3879,14 +3895,103 @@ def _sr_find(short, c1, gap_lo, gap_hi, O, H, L, C):
     return out, None
 
 
+def fvgriset_process(symbol, m5df):
+    """Hasil riset: FVG H1 searah EMA200 -> level S/R di gap tersentuh -> FVG M5 memantul searah FVG -> entry market MELAWAN arah itu.
+    SL ujung 6 jam terakhir + 0,2%, TP 1:RR."""
+    m5df = m5df.sort_values('ts').reset_index(drop=True)
+    TS5 = m5df['ts'].values.astype(np.int64)
+    O5, H5, L5, C5 = (m5df[x].values.astype(float) for x in ('open', 'high', 'low', 'close'))
+    h1 = build_h1(m5df)
+    T = h1['ts'].values.astype(np.int64)
+    O, H, L, C = (h1[x].values.astype(float) for x in ('open', 'high', 'low', 'close'))
+    ema = h1['close'].astype(float).ewm(span=200, adjust=False).mean().values
+    sh = np.full(len(TS5), np.nan); sl_ = np.full(len(TS5), np.nan); last_h = last_l = np.nan      # swing fraktal 2 kiri-kanan
+    for k in range(4, len(TS5)):
+        j = k - 2
+        if H5[j] >= H5[j - 2:k + 1].max():
+            last_h = H5[j]
+        if L5[j] <= L5[j - 2:k + 1].min():
+            last_l = L5[j]
+        sh[k] = last_h; sl_[k] = last_l
+    st = dict(h1=len(h1), sr_fvg=0, sr_setup=0, sr_open=0, signal=0, r_tren=0, r_sentuh=0, r_konf=0, r_sempit=0, dup=0)
+    log = []; _SR_LOG[symbol] = log; sinyal = []
+    for i in range(20, len(h1)):
+        c1 = i - 2
+        if T[i] - T[c1] != 2 * H1_MS:
+            continue
+        if L[i] > H[c1]:
+            g, gap_lo, gap_hi = 1, H[c1], L[i]
+        elif H[i] < L[c1]:
+            g, gap_lo, gap_hi = -1, H[i], L[c1]
+        else:
+            continue
+        st['sr_fvg'] += 1
+        found, _ = _sr_find(g < 0, c1, gap_lo, gap_hi, O, H, L, C)
+        for lvl, a, b in found:
+            st['sr_setup'] += 1
+            ev = dict(t=int(T[c1]), short=g < 0, gap=(float(gap_lo), float(gap_hi)), res=f"level {lvl:.8g}"); log.append(ev)
+            t = next((k for k in range(i + 1, len(C)) if ((L[k] <= lvl) if g > 0 else (H[k] >= lvl))), None)
+            if t is None:
+                st['r_sentuh'] += 1; ev['res'] += ' -> tidak tersentuh'; continue
+            if not g * (C[t - 1] - ema[t - 1]) > 0:
+                st['r_tren'] += 1; ev['res'] += ' -> FVG tidak searah EMA200'; continue
+            wall = min(L[a], L[b]) if g > 0 else max(H[a], H[b])
+            j = int(np.searchsorted(TS5, T[t]))
+            while j < len(TS5) and not ((L5[j] <= lvl) if g > 0 else (H5[j] >= lvl)):
+                j += 1
+            hit = None
+            for k in range(j, min(j + 288, len(TS5))):                  # maksimal 24 jam
+                ref = sh[k - 1] if g > 0 else sl_[k - 1]
+                if k > j and g * (C5[k] - ref) > 0 and g * (C5[k] - wall) > 0:
+                    break                                               # struktur M5 sudah patah duluan -> tidak dipakai
+                if k > j + 2 and ((L5[k] > H5[k - 2]) if g > 0 else (H5[k] < L5[k - 2])) and g * (C5[k] - lvl) > 0:
+                    hit = k; break
+            if hit is None:
+                st['r_konf'] += 1; ev['res'] += ' -> tidak ada FVG M5'; continue
+            sinyal.append((hit + 1, -g, lvl, t, hit, i, c1, a, b, gap_lo, gap_hi, ev))
+    cands = []; pakai = set()
+    for start, d, lvl, t, hit, i, c1, a, b, gap_lo, gap_hi, ev in sorted(sinyal, key=lambda x: x[0]):
+        if start >= len(TS5) or (start, d) in pakai:
+            st['dup'] += 1; continue
+        pakai.add((start, d))
+        short = d < 0
+        entry = float(C5[hit])
+        j0 = int(np.searchsorted(TS5, TS5[hit] + M5_MS - 6 * H1_MS))
+        sl = float(H5[j0:start].max()) * (1 + 0.002) if short else float(L5[j0:start].min()) * (1 - 0.002)
+        dist = (sl - entry) if short else (entry - sl)
+        if dist / entry < 0.005:                                        # SL terlalu rapat: fee memakan hasil
+            st['r_sempit'] += 1; continue
+        tp = entry - RR * dist if short else entry + RR * dist
+        why = xp = xts = None
+        for m in range(start, len(TS5)):
+            if (H5[m] >= sl) if short else (L5[m] <= sl):
+                why, xp = 'SL', sl
+            elif (L5[m] <= tp) if short else (H5[m] >= tp):
+                why, xp = 'TP', tp
+            if why:
+                xts = int(TS5[m]) + M5_MS; break
+        if why is None:
+            st['sr_open'] += 1
+        st['signal'] += 1
+        ev['res'] += f" -> entry {'Short' if short else 'Long'}, {why or 'masih terbuka'}"
+        gross = None if why is None else (((entry - xp) if short else (xp - entry)) / dist)
+        cands.append(dict(symbol=symbol, sup=not short, d='Short' if short else 'Long', mode='fvg_sr', entry=entry, sl=sl, tp=tp, dist=dist,
+                          rr=RR, gross_r=gross, why=why, exit_px=xp, exit_ts=xts, entry_ts=int(TS5[start]), place_ts=int(TS5[start]),
+                          c_ts=(int(T[c1]), int(T[c1 + 1]), int(T[i])), gap=(float(gap_lo), float(gap_hi)),
+                          riset=dict(bear=d > 0, level=float(lvl), touch=int(T[t]), m5=int(TS5[hit]), sr=(int(T[a]), int(T[b])))))
+    return cands, st
+
+
 def fvgsr_process(symbol, m5df):
+    if SR_CONF_MODE == 'riset':
+        return fvgriset_process(symbol, m5df)
     m5df = m5df.sort_values('ts').reset_index(drop=True)
     TS5 = m5df['ts'].values.astype(np.int64)
     H5 = m5df['high'].values.astype(float); L5 = m5df['low'].values.astype(float)
     h1 = build_h1(m5df)
     T = h1['ts'].values.astype(np.int64)
     O, H, L, C = (h1[x].values.astype(float) for x in ('open', 'high', 'low', 'close'))
-    st = dict(h1=len(h1), sr_fvg=0, sr_nolevel=0, sr_body=0, sr_side=0, sr_c3=0, sr_prevgap=0, sr_batal=0, sr_belum_sentuh=0, sr_belum_engulf=0, sr_gagal_engulf=0, sr_gagal_sentuh=0, sr_gagal_next=0, sr_konfirmasi=0, sr_setup=0, sr_nofill=0, sr_badtp=0, sr_open=0, signal=0)
+    st = dict(h1=len(h1), sr_fvg=0, sr_nolevel=0, sr_body=0, sr_side=0, sr_c3=0, sr_prevgap=0, sr_batal=0, sr_belum_sentuh=0, sr_belum_engulf=0, sr_gagal_engulf=0, sr_gagal_sentuh=0, sr_gagal_wick=0, sr_no_break=0, sr_kurang_sentuh=0, sr_gagal_next=0, sr_konfirmasi=0, sr_setup=0, sr_nofill=0, sr_badtp=0, sr_open=0, signal=0)
     cands = []; log = []; _SR_LOG[symbol] = log
     pakai = set(); st['dup'] = 0
     for i in range(2, len(h1)):
@@ -3934,17 +4039,74 @@ def fvgsr_process(symbol, m5df):
             lvl0, sl0 = entry, sl
             place = int(T[i]) + H1_MS
             conf = None
+            if SR_CONF_MODE == 'balik':
+                g = -1.0 if short else 1.0                     # short = FVG bearish
+                brk = None; touches = []; gugur = False
+                for k in range(i + 1, len(C)):
+                    if brk is None:
+                        if g * (C[k] - lvl0) < 0:              # body menjebol level (close masuk)
+                            brk = k
+                        continue
+                    if L[k] <= lvl0 <= H[k]:
+                        if SR_BALIK_TOUCH == 'close' and g * (C[k] - lvl0) > 0:
+                            gugur = True; break
+                        if not touches and SR_BALIK_T1 != 'any' and not (g * (O[k] - lvl0) < 0 and g * (C[k] - lvl0) < 0):
+                            if SR_BALIK_T1 == 'wait':
+                                continue
+                            gugur = True; break                # sentuhan pertama bukan wick saja
+                        touches.append(k)
+                        if len(touches) == 2:
+                            break
+                if brk is None:
+                    st['sr_no_break'] += 1; ev['res'] += ' -> level tidak pernah dijebol body'; continue
+                if gugur or len(touches) < 2:
+                    st['sr_kurang_sentuh'] += 1; ev['res'] += ' -> dijebol, tidak sampai 2 sentuhan' + (' (sentuhan tidak sesuai aturan, gugur)' if gugur else ''); continue
+                t1, t2 = touches
+                tshort = not short                              # entry terbalik dari arah FVG
+                if (tshort, t2) in pakai:
+                    st['dup'] += 1; ev['res'] += ' -> entry sama dengan level lain'; continue
+                entry = float(C[t2])
+                sl = float(max(H[t1], H[t2])) * (1 + SR_SL_BUF) if tshort else float(min(L[t1], L[t2])) * (1 - SR_SL_BUF)
+                dist = (sl - entry) if tshort else (entry - sl)
+                start = int(np.searchsorted(TS5, int(T[t2]) + H1_MS))
+                if dist <= 0 or start >= len(TS5):
+                    st['sr_badtp'] += 1; continue
+                pakai.add((tshort, t2))
+                tp = entry - RR * dist if tshort else entry + RR * dist
+                why = xp = xts = None
+                for m in range(start, len(TS5)):
+                    if (H5[m] >= sl) if tshort else (L5[m] <= sl):
+                        why, xp = 'SL', sl
+                    elif (L5[m] <= tp) if tshort else (H5[m] >= tp):
+                        why, xp = 'TP', tp
+                    if why:
+                        xts = int(TS5[m]) + M5_MS; break
+                if why is None:
+                    st['sr_open'] += 1
+                st['signal'] += 1; st['sr_konfirmasi'] += 1
+                gross = None if why is None else (((entry - xp) if tshort else (xp - entry)) / dist)
+                ev['res'] += f" -> dijebol, 2 sentuhan, entry {'Short' if tshort else 'Long'}, {why or 'masih terbuka'}"
+                cands.append(dict(symbol=symbol, sup=not tshort, d='Short' if tshort else 'Long', mode='fvg_sr', entry=entry, sl=sl, tp=tp, dist=dist,
+                                  rr=RR, gross_r=gross, why=why, exit_px=xp, exit_ts=xts, entry_ts=int(TS5[start]), place_ts=int(T[t2]) + H1_MS,
+                                  c_ts=(int(T[c1]), int(T[c1 + 1]), int(T[i])), gap=(float(gap_lo), float(gap_hi)), sr_ts=(int(T[a]), int(T[b])),
+                                  sr_hl=((float(H[a]), float(L[a])), (float(H[b]), float(L[b]))),
+                                  balik=dict(bear=short, level=lvl0, brk=(int(T[brk]), float(C[brk])),
+                                             t=[(int(T[x]), float(H[x]), float(L[x]), float(C[x])) for x in touches])))
+                continue
             if SR_CONFIRM:
-                got, why_no = _sr_confirm(short, i, lvl0, sl0, O, H, L, C)
+                dinding = float(max(H[a], H[b])) if short else float(min(L[a], L[b]))
+                got, why_no = _sr_confirm(short, i, lvl0, dinding if SR_TOUCH == 'wall' else sl0, O, H, L, C)
                 if got is None:
                     st['sr_' + why_no] += 1
-                    ev['res'] += {'batal': ' -> batal: H1 close menembus SL level', 'belum_sentuh': ' -> level tidak tersentuh', 'belum_engulf': ' -> tersentuh, belum ada engulfing', 'gagal_engulf': ' -> gugur: candle setelah candle kunci tidak engulfing', 'gagal_sentuh': ' -> gugur: candle sentuh tidak melawan arah', 'gagal_next': ' -> gugur: candle berikutnya tidak searah / tidak close di luar level'}[why_no]
+                    ev['res'] += {'batal': ' -> gugur: H1 close menjebol dinding', 'belum_sentuh': ' -> level tidak tersentuh', 'belum_engulf': ' -> tersentuh, belum ada engulfing', 'gagal_engulf': ' -> gugur: candle setelah candle kunci tidak engulfing', 'gagal_sentuh': ' -> gugur: candle sentuh tidak melawan arah', 'gagal_wick': ' -> gugur: sentuhan bukan wick saja', 'gagal_next': ' -> gugur: candle berikutnya tidak searah / tidak close di luar level'}[why_no]
                     continue
                 tc, a_, b_ = got
                 if (short, b_) in pakai:                    # engulfing yang sama dari level lain = satu entry
                     st['dup'] += 1; ev['res'] += ' -> entry sama dengan level lain'; continue
                 pakai.add((short, b_))
-                if SR_CONF_MODE == 'reversal':
+                if SR_CONF_MODE == 'direct':
+                    entry = float(C[b_])
+                elif SR_CONF_MODE in ('reversal', 'reject'):
                     entry = float(lvl0) if SR_REV_ENTRY == 'level' else (float(C[a_]) if SR_REV_ENTRY == 'close' else float(L[a_] if short else H[a_]))
                     if (entry <= C[b_]) if short else (entry >= C[b_]):     # limit harus di sisi yang benar dari harga live
                         st['sr_side'] += 1; ev['res'] += ' -> GAGAL: entry di sisi salah dari harga live'; continue
@@ -3957,9 +4119,9 @@ def fvgsr_process(symbol, m5df):
                     st['sr_badtp'] += 1; continue
                 place = int(T[b_]) + H1_MS
                 conf = dict(level=lvl0, touch=int(T[tc]), a=int(T[a_]), a_hl=(float(H[a_]), float(L[a_])), a_close=float(C[a_]), b=int(T[b_]), b_close=float(C[b_]))
-                st['sr_konfirmasi'] += 1; ev['res'] += f" -> engulfing {_wib(int(T[b_]))}, entry {entry:.8g}, SL {sl:.8g}"
+                st['sr_konfirmasi'] += 1; ev['res'] += f" -> entry {_wib(int(T[b_]))}, entry {entry:.8g}, SL {sl:.8g}"
             start = int(np.searchsorted(TS5, place))
-            fill = _first_idx(H5 if short else L5, start, entry, short)
+            fill = (start if start < len(TS5) else None) if SR_CONF_MODE == 'direct' else _first_idx(H5 if short else L5, start, entry, short)
             if fill is None or (SR_TTL_H > 0 and TS5[fill] >= place + SR_TTL_H * H1_MS):
                 st['sr_nofill'] += 1; ev['res'] += ' -> tidak terisi'; continue
             if SR_TP == 'ext':
@@ -3975,7 +4137,7 @@ def fvgsr_process(symbol, m5df):
             for k in range(fill, len(TS5)):                    # candle terisi: hanya SL yang dicek (urutan di dalam candle tidak diketahui)
                 if (H5[k] >= sl) if short else (L5[k] <= sl):
                     why, xp = 'SL', sl
-                elif k > fill and ((L5[k] <= tp) if short else (H5[k] >= tp)):
+                elif (k > fill or SR_CONF_MODE == 'direct') and ((L5[k] <= tp) if short else (H5[k] >= tp)):
                     why, xp = 'TP', tp
                 if why:
                     xts = int(TS5[k]) + M5_MS; break
@@ -3996,11 +4158,43 @@ def _sr_conf_lines(tr):
     if not c:
         return []
     return [f"Level S/R : {c['level']:.8g}", f"Level tersentuh (H1) : {_wib(c['touch'])}",
-            f"{'Candle sentuh' if SR_CONF_MODE == 'reversal' else 'Candle acuan'} : {_wib(c['a'])}, high {c['a_hl'][0]:.8g}, low {c['a_hl'][1]:.8g}, close {c['a_close']:.8g}",
-            f"{'Candle konfirmasi' if SR_CONF_MODE == 'reversal' else 'Candle engulfing'} : {_wib(c['b'])}, close {c['b_close']:.8g}"]
+            f"{'Candle sentuh' if SR_CONF_MODE in ('reversal', 'direct') else 'Candle acuan'} : {_wib(c['a'])}, high {c['a_hl'][0]:.8g}, low {c['a_hl'][1]:.8g}, close {c['a_close']:.8g}",
+            f"{'Candle entry (close di luar level)' if SR_CONF_MODE == 'direct' else 'Candle konfirmasi' if SR_CONF_MODE == 'reversal' else 'Candle engulfing'} : {_wib(c['b'])}, close {c['b_close']:.8g}"]
+
+
+def _sr_balik_block(k, tr):
+    b = tr['balik']; nm = 'Support' if b['bear'] else 'Resistance'
+    (h1_, l1_), (h2_, l2_) = tr['sr_hl']
+    dm = int((tr['exit_ts'] - tr['entry_ts']) / 60000)
+    out = [f"Trade : {k}", f"Coin : {tr['symbol']}", f"Dir : {tr['d']}", f"Hasil bersih : {tr['r']:+.2f}R", f"Hasil kotor : {tr['r'] + tr['fee_r']:+.2f}R",
+           f"Fee : {-tr['fee_r']:+.2f}R", f"Exit oleh : {tr['why']} kena",
+           f"FVG {'bearish' if b['bear'] else 'bullish'} candle 1 : {_wib(tr['c_ts'][0])}", f"Gap FVG : {tr['gap'][0]:.8g} sampai {tr['gap'][1]:.8g}",
+           f"{nm} candle 1 : {_wib(tr['sr_ts'][0])}, high {h1_:.8g}, low {l1_:.8g}", f"{nm} candle 2 : {_wib(tr['sr_ts'][1])}, high {h2_:.8g}, low {l2_:.8g}",
+           f"Level : {b['level']:.8g}", f"Jebol body : {_wib(b['brk'][0])}, close {b['brk'][1]:.8g}"]
+    for n, (ts, hi, lo, cl) in enumerate(b['t'], 1):
+        out.append(f"Sentuhan {n} : {_wib(ts)}, high {hi:.8g}, low {lo:.8g}, close {cl:.8g}")
+    return out + [f"Entry market : {_wib(tr['entry_ts'])}", f"Entry : {tr['entry']:.8g}", f"SL : {tr['sl']:.8g}", f"TP : {tr['tp']:.8g}",
+                  f"RR rencana : 1:{tr['rr']:.2f}", f"Jarak SL : {tr['dist'] / tr['entry'] * 100:.2f}%", f"Exit waktu : {_wib(tr['exit_ts'])}",
+                  f"Exit harga : {tr['exit_px']:.8g}", f"Lama posisi : {dm // 60}j {dm % 60}m", f"Balance setelah : ${tr['bal_after']:.2f}", ""]
+
+
+def _sr_riset_block(k, tr):
+    r = tr['riset']; dm = int((tr['exit_ts'] - tr['entry_ts']) / 60000)
+    nm = 'Support' if r['bear'] else 'Resistance'
+    return [f"Trade : {k}", f"Coin : {tr['symbol']}", f"Dir : {tr['d']}", f"Hasil bersih : {tr['r']:+.2f}R", f"Hasil kotor : {tr['r'] + tr['fee_r']:+.2f}R",
+            f"Fee : {-tr['fee_r']:+.2f}R", f"Exit oleh : {tr['why']} kena", f"FVG {'bearish' if r['bear'] else 'bullish'} candle 1 : {_wib(tr['c_ts'][0])}",
+            f"Gap FVG : {tr['gap'][0]:.8g} sampai {tr['gap'][1]:.8g}", f"{nm} (2 candle) : {_wib(r['sr'][0])} dan {_wib(r['sr'][1])}", f"Level : {r['level']:.8g}",
+            f"Level tersentuh (H1) : {_wib(r['touch'])}", f"FVG M5 konfirmasi : {_wib(r['m5'])}", f"Entry market : {_wib(tr['entry_ts'])}",
+            f"Entry : {tr['entry']:.8g}", f"SL : {tr['sl']:.8g}", f"TP : {tr['tp']:.8g}", f"RR rencana : 1:{tr['rr']:.2f}",
+            f"Jarak SL : {tr['dist'] / tr['entry'] * 100:.2f}%", f"Exit waktu : {_wib(tr['exit_ts'])}", f"Exit harga : {tr['exit_px']:.8g}",
+            f"Lama posisi : {dm // 60}j {dm % 60}m", f"Balance setelah : ${tr['bal_after']:.2f}", ""]
 
 
 def _sr_block(k, tr):
+    if tr.get('riset'):
+        return _sr_riset_block(k, tr)
+    if tr.get('balik'):
+        return _sr_balik_block(k, tr)
     nm = 'Support' if tr['d'] == 'Short' else 'Resistance'
     (h1_, l1_), (h2_, l2_) = tr['sr_hl']
     dm = int((tr['exit_ts'] - tr['entry_ts']) / 60000)
@@ -4009,15 +4203,20 @@ def _sr_block(k, tr):
             f"FVG {'bearish' if tr['d'] == 'Short' else 'bullish'} candle 1 : {_wib(tr['c_ts'][0])}", f"FVG candle 2 : {_wib(tr['c_ts'][1])}", f"FVG candle 3 : {_wib(tr['c_ts'][2])}",
             f"Gap FVG : {tr['gap'][0]:.8g} sampai {tr['gap'][1]:.8g}",
             f"{nm} candle 1 : {_wib(tr['sr_ts'][0])}, high {h1_:.8g}, low {l1_:.8g}", f"{nm} candle 2 : {_wib(tr['sr_ts'][1])}, high {h2_:.8g}, low {l2_:.8g}",
-            *(_sr_conf_lines(tr)), f"Limit dipasang : {_wib(tr['place_ts'])}", f"Limit terisi : {_wib(tr['entry_ts'])}", f"Entry : {tr['entry']:.8g}",
+            *(_sr_conf_lines(tr)), f"{'Entry market' if SR_CONF_MODE == 'direct' else 'Limit dipasang'} : {_wib(tr['place_ts'])}", f"Limit terisi : {_wib(tr['entry_ts'])}", f"Entry : {tr['entry']:.8g}",
             f"SL : {tr['sl']:.8g}", f"TP : {tr['tp']:.8g}", f"RR rencana : 1:{tr['rr']:.2f}", f"Jarak SL : {tr['dist'] / tr['entry'] * 100:.2f}%",
             f"Exit waktu : {_wib(tr['exit_ts'])}", f"Exit harga : {tr['exit_px']:.8g}", f"Lama posisi : {dm // 60}j {dm % 60}m",
             f"Balance setelah : ${tr['bal_after']:.2f}", ""]
 
 
 def _sr_funnel(f):
+    if SR_CONF_MODE == 'riset':
+        return [f"Candle H1 dibaca : {f.get('h1', 0)}", f"FVG H1 ditemukan : {f.get('sr_fvg', 0)}", f"Level S/R di dalam gap : {f.get('sr_setup', 0)}",
+                f"Level tidak tersentuh : {f.get('r_sentuh', 0)}", f"FVG tidak searah EMA200 : {f.get('r_tren', 0)}", f"Tidak ada FVG M5 : {f.get('r_konf', 0)}",
+                f"Sinyal kembar : {f.get('dup', 0)}", f"SL terlalu rapat (<0,5%) : {f.get('r_sempit', 0)}", f"Entry : {f.get('signal', 0)}",
+                f"Masih terbuka di akhir data : {f.get('sr_open', 0)}"]
     return [f"Candle H1 dibaca : {f.get('h1', 0)}", f"FVG H1 ditemukan : {f.get('sr_fvg', 0)}", f"Gagal: candle 3 tidak searah dengan candle 2 : {f.get('sr_c3', 0)}", f"Gagal: 1 candle sebelum candle 1 masuk gap : {f.get('sr_prevgap', 0)}", f"Gagal: body menembus gap dan bukan support/resistance : {f.get('sr_body', 0)}", f"Gagal: level di sisi salah dari harga live : {f.get('sr_side', 0)}", f"Tanpa support/resistance di dalam gap : {f.get('sr_nolevel', 0)}",
-            f"Setup (level ditemukan) : {f.get('sr_setup', 0)}", f"Level tidak tersentuh : {f.get('sr_belum_sentuh', 0)}", f"Batal (H1 close menembus SL level) : {f.get('sr_batal', 0)}", f"Gugur: candle sentuh tidak melawan arah : {f.get('sr_gagal_sentuh', 0)}", f"Gugur: candle berikutnya tidak searah / tidak close di luar level : {f.get('sr_gagal_next', 0)}", f"Gugur: candle setelah candle kunci tidak engulfing : {f.get('sr_gagal_engulf', 0)}", f"Tersentuh, belum ada engulfing : {f.get('sr_belum_engulf', 0)}", f"Engulfing terkonfirmasi (limit dipasang) : {f.get('sr_konfirmasi', 0)}", f"Limit tidak terisi : {f.get('sr_nofill', 0)}", f"TP tidak valid : {f.get('sr_badtp', 0)}",
+            f"Setup (level ditemukan) : {f.get('sr_setup', 0)}", f"Level tidak pernah dijebol body : {f.get('sr_no_break', 0)}", f"Dijebol tapi tidak sampai 2 sentuhan : {f.get('sr_kurang_sentuh', 0)}", f"Level tidak tersentuh : {f.get('sr_belum_sentuh', 0)}", f"Gugur: H1 close menjebol dinding : {f.get('sr_batal', 0)}", f"Gugur: sentuhan bukan wick saja / close tidak di luar level : {f.get('sr_gagal_wick', 0)}", f"Gugur: candle sentuh tidak melawan arah : {f.get('sr_gagal_sentuh', 0)}", f"Gugur: candle berikutnya tidak searah / tidak close di luar level : {f.get('sr_gagal_next', 0)}", f"Gugur: candle setelah candle kunci tidak engulfing : {f.get('sr_gagal_engulf', 0)}", f"Tersentuh, belum ada engulfing : {f.get('sr_belum_engulf', 0)}", f"Entry terkonfirmasi : {f.get('sr_konfirmasi', 0)}", f"Limit tidak terisi : {f.get('sr_nofill', 0)}", f"TP tidak valid : {f.get('sr_badtp', 0)}",
             f"Limit terisi : {f.get('signal', 0)}", f"Masih terbuka di akhir data : {f.get('sr_open', 0)}"]
 
 
