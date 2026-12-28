@@ -151,7 +151,7 @@ except Exception:      # pybit tidak terpasang -> fetch akan gagal dgn pesan jel
 # ============================================================
 PORT             = int(os.environ.get('PORT', 8080))
 INITIAL_BALANCE  = float(os.environ.get('INITIAL_BALANCE', '100.0'))
-RISK_PCT         = float(os.environ.get('RISK_PCT', '0.01'))
+RISK_PCT         = float(os.environ.get('RISK_PCT', '0.02'))
 FEE_ENTRY_PCT    = float(os.environ.get('FEE_ENTRY_PCT', '0.0006'))
 FEE_EXIT_PCT     = float(os.environ.get('FEE_EXIT_PCT', str(0.0006 * 3)))
 RR               = float(os.environ.get('RR', '1.5'))
@@ -170,7 +170,7 @@ NS_MODE      = os.environ.get('NS_MODE', 'fvg_sr').strip().lower()      # touch 
 NS_ENTRY     = os.environ.get('NS_ENTRY', 'bo_bi').strip().lower()     # bo_bi (default) = tunggu ujung MSS break-out lalu break-in, entry market di break-in | mss = entry market langsung di close MSS
 NS_TP        = os.environ.get('NS_TP', 'far').strip().lower()          # far (default) = TP di pergerakan terjauh dari MSS sebelum ujung MSS break-out | rr = TP fix 1:RR
 NS_EXPIRE_MIN = int(os.environ.get('NS_EXPIRE_MIN', 60))             # kadaluarsa (menit) sejak break-out ujung MSS kalau belum break-in
-SEPARATE_COINS  = os.environ.get('SEPARATE_COINS', '1').strip() not in ('0', 'false', 'no')   # 1 (default) = backtest TERPISAH per koin, modal INITIAL_BALANCE sendiri-sendiri | 0 = satu akun gabungan (saldo, margin, slot dipakai bersama)
+SEPARATE_COINS  = os.environ.get('SEPARATE_COINS', '0').strip() not in ('0', 'false', 'no')   # 0 (default) = satu akun gabungan semua koin, compounding | 1 = terpisah per koin
 ONE_POS_PER_DIR = os.environ.get('ONE_POS_PER_DIR', '0' if NS_MODE in ('range_h1', 'fvg_sr') else '1').strip() not in ('0', 'false', 'no')   # 1 posisi per arah per koin (sinyal searah dilewati selama posisi terbuka)
 
 # ---- RANGE CANDLE H1 (NS_MODE=range_h1, DEFAULT) ----
