@@ -151,7 +151,7 @@ except Exception:      # pybit tidak terpasang -> fetch akan gagal dgn pesan jel
 # ============================================================
 PORT             = int(os.environ.get('PORT', 8080))
 INITIAL_BALANCE  = float(os.environ.get('INITIAL_BALANCE', '100.0'))
-RISK_PCT         = float(os.environ.get('RISK_PCT', '0.02'))
+RISK_PCT         = float(os.environ.get('RISK_PCT', '0.01'))
 FEE_ENTRY_PCT    = float(os.environ.get('FEE_ENTRY_PCT', '0.0006'))
 FEE_EXIT_PCT     = float(os.environ.get('FEE_EXIT_PCT', str(0.0006 * 3)))
 RR               = float(os.environ.get('RR', '1.5'))
