@@ -154,7 +154,7 @@ INITIAL_BALANCE  = float(os.environ.get('INITIAL_BALANCE', '100.0'))
 RISK_PCT         = float(os.environ.get('RISK_PCT', '0.01'))
 FEE_ENTRY_PCT    = float(os.environ.get('FEE_ENTRY_PCT', '0.0006'))
 FEE_EXIT_PCT     = float(os.environ.get('FEE_EXIT_PCT', str(0.0006 * 3)))
-RR               = float(os.environ.get('RR', '1.5'))
+RR               = float(os.environ.get('RR', '2'))
 LEVERAGE         = float(os.environ.get('LEVERAGE', '50'))
 MARGIN_USAGE_CAP = float(os.environ.get('MARGIN_USAGE_CAP', '0.90'))
 _mc = os.environ.get('MAX_CONCURRENT', '').strip().lower()
@@ -296,7 +296,15 @@ CACHE_DIR = os.environ.get('CACHE_DIR', './data_cache')
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 SYMBOLS = [
-    'LABUSDT', 'VIRTUALUSDT', 'IMXUSDT', 'STRKUSDT', 'POLUSDT', 'BLURUSDT', 'ROSEUSDT', 'PENDLEUSDT', 'CKBUSDT', 'USUALUSDT', 'WIFUSDT', 'AEVOUSDT', 'BATUSDT', 'HUSDT', '1000FLOKIUSDT', 'ACHUSDT', 'WUSDT', 'WOOUSDT', 'MASKUSDT', '1000BONKUSDT', 'ADAUSDT', 'OPUSDT', 'ENAUSDT', 'PYTHUSDT', 'MEWUSDT', 'BOMEUSDT'
+    'PENDLEUSDT', 'PYTHUSDT', 'BLURUSDT', '1000BONKUSDT', 'WUSDT',
+    'USUALUSDT', 'ETHFIUSDT', 'LABUSDT', 'IOTAUSDT', '1000FLOKIUSDT',
+    'HBARUSDT', 'PLUMEUSDT', 'BERAUSDT', 'MASKUSDT', 'ESPORTSUSDT',
+    'IMXUSDT', 'CRVUSDT', 'ACHUSDT', 'FARTCOINUSDT', 'AEVOUSDT',
+    'ICPUSDT', 'ENAUSDT', 'ADAUSDT', 'WIFUSDT', 'DYDXUSDT',
+    'BATUSDT', 'LRCUSDT', 'IOUSDT', 'BOMEUSDT', 'OPUSDT',
+    'POPCATUSDT', 'WOOUSDT', 'STORJUSDT', 'ROSEUSDT', 'POWRUSDT',
+    'JUPUSDT', 'HUSDT', 'STRKUSDT', 'IOTXUSDT', 'MEWUSDT',
+    'VIRTUALUSDT', 'POLUSDT', 'CKBUSDT', 'ASTRUSDT'
 ]
 DATA_DIRS = [d for d in (os.environ.get('DATA_DIR', '').strip(), './data', '.') if d]
 
@@ -360,7 +368,7 @@ _coin_res = []
 
 def _entry_desc():
     if NS_MODE == 'fvg_sr' and SR_CONF_MODE == 'momentum':
-        return f'H2 momentum 14 hari, entry 09:00 WIB, SL {MO_ATR:g} x ATR14, TP 1:{RR:g}'
+        return f'H2 momentum {MO_N // 12} hari, entry 09:00 WIB, SL {MO_ATR:g} x ATR14, TP 1:{RR:g}'
     if NS_MODE == 'fvg_sr' and SR_CONF_MODE in ('breakout', 'sweep', 'momentum'):
         if SR_CONF_MODE == 'sweep' and SW_ENTRY in ('sr', 'close_sr'):
             return ('H1 sweep high/low kemarin -> ' + ('entry di close sweep' if SW_ENTRY == 'close_sr' else 'limit di resistance/support terdekat')) + f', SL wick 2 candle itu + {SW_BUF*100:g}%, TP 1:{RR:g}'
@@ -4079,7 +4087,7 @@ def sweep_sr_process(symbol, m5df):
     return cands, st
 
 
-MO_N   = int(os.environ.get('MO_N', '168'))       # lookback dalam candle H2 (168 = 14 hari)
+MO_N   = int(os.environ.get('MO_N', '24'))       # lookback dalam candle H2 (24 = 2 hari, 168 = 14 hari)
 MO_ATR = float(os.environ.get('MO_ATR', '3'))      # jarak SL = MO_ATR x ATR14 H2
 
 
@@ -4451,7 +4459,7 @@ def _sr_sw_block(k, tr):
 def _sr_mo_block(k, tr):
     w = tr['mo']; dm = int((tr['exit_ts'] - tr['entry_ts']) / 60000)
     return [f"Trade : {k}", f"Coin : {tr['symbol']}", f"Dir : {tr['d']}", f"Hasil bersih : {tr['r']:+.2f}R", f"Hasil kotor : {tr['r'] + tr['fee_r']:+.2f}R",
-            f"Fee : {-tr['fee_r']:+.2f}R", f"Exit oleh : {tr['why']} kena", f"Perubahan harga 14 hari : {w['ubah'] * 100:+.1f}%", f"ATR14 H2 : {w['atr']:.8g}",
+            f"Fee : {-tr['fee_r']:+.2f}R", f"Exit oleh : {tr['why']} kena", f"Perubahan harga {MO_N // 12} hari : {w['ubah'] * 100:+.1f}%", f"ATR14 H2 : {w['atr']:.8g}",
             f"Entry market : {_wib(tr['entry_ts'])}", f"Entry : {tr['entry']:.8g}", f"SL : {tr['sl']:.8g}", f"TP : {tr['tp']:.8g}",
             f"RR rencana : 1:{tr['rr']:.2f}", f"Jarak SL : {tr['dist'] / tr['entry'] * 100:.2f}%", f"Exit waktu : {_wib(tr['exit_ts'])}",
             f"Exit harga : {tr['exit_px']:.8g}", f"Lama posisi : {dm // 60}j {dm % 60}m", f"Balance setelah : ${tr['bal_after']:.2f}", ""]
@@ -4854,7 +4862,7 @@ def _run():
         if NS_MODE == 'smc_simple':
             alur = "H1: struktur (P ditembus P baru via close) -> swing di-break = MSS = ganti bias -> FVG dari swing sampai tertinggi"
         if NS_MODE == 'fvg_sr':
-            alur = 'H2: momentum 14 hari' if SR_CONF_MODE == 'momentum' else ('H1: sweep high/low kemarin' if SR_CONF_MODE == 'sweep' else f'H1: breakout {BO_N} candle') if SR_CONF_MODE in ('breakout', 'sweep', 'momentum') else 'H1: FVG + support/resistance di dalam gap'
+            alur = f'H2: momentum {MO_N // 12} hari' if SR_CONF_MODE == 'momentum' else ('H1: sweep high/low kemarin' if SR_CONF_MODE == 'sweep' else f'H1: breakout {BO_N} candle') if SR_CONF_MODE in ('breakout', 'sweep', 'momentum') else 'H1: FVG + support/resistance di dalam gap'
         _log_msg(f"   Mode {NS_MODE}: {'' if NS_MODE in ('mss_only', 'fibo_bos', 'mss_flip', 'bias_sweep', 'range_h1', 'smc_simple', 'fvg_sr') else f'level awal H1 (tanpa FVG, filter ujung wick {NS_LV_N} kiri-kanan) -> '}{alur} -> {_entry_desc()}. "
                  f"Risk {RISK_PCT*100:.1f}%/trade, leverage {LEVERAGE:g}x, slot {'tanpa batas' if MAX_CONCURRENT == float('inf') else int(MAX_CONCURRENT)}.")
         all_c = []; tot = {}; done_syms = []
