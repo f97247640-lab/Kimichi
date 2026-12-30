@@ -154,7 +154,7 @@ INITIAL_BALANCE  = float(os.environ.get('INITIAL_BALANCE', '100.0'))
 RISK_PCT         = float(os.environ.get('RISK_PCT', '0.01'))
 FEE_ENTRY_PCT    = float(os.environ.get('FEE_ENTRY_PCT', '0.0006'))
 FEE_EXIT_PCT     = float(os.environ.get('FEE_EXIT_PCT', str(0.0006 * 3)))
-RR               = float(os.environ.get('RR', '2'))
+RR               = float(os.environ.get('RR', '5'))
 LEVERAGE         = float(os.environ.get('LEVERAGE', '50'))
 MARGIN_USAGE_CAP = float(os.environ.get('MARGIN_USAGE_CAP', '0.90'))
 _mc = os.environ.get('MAX_CONCURRENT', '').strip().lower()
@@ -367,9 +367,11 @@ _coin_res = []
 
 
 def _entry_desc():
+    if NS_MODE == 'fvg_sr' and SR_CONF_MODE == 'pullback':
+        return f'H4 pullback EMA20 searah EMA50/200, volatilitas tinggi, SL {PB_ATR:g} x ATR14, TP 1:{RR:g}'
     if NS_MODE == 'fvg_sr' and SR_CONF_MODE == 'momentum':
         return f'H2 momentum {MO_N // 12} hari, entry 09:00 WIB, SL {MO_ATR:g} x ATR14, TP 1:{RR:g}'
-    if NS_MODE == 'fvg_sr' and SR_CONF_MODE in ('breakout', 'sweep', 'momentum'):
+    if NS_MODE == 'fvg_sr' and SR_CONF_MODE in ('breakout', 'sweep', 'momentum', 'pullback'):
         if SR_CONF_MODE == 'sweep' and SW_ENTRY in ('sr', 'close_sr'):
             return ('H1 sweep high/low kemarin -> ' + ('entry di close sweep' if SW_ENTRY == 'close_sr' else 'limit di resistance/support terdekat')) + f', SL wick 2 candle itu + {SW_BUF*100:g}%, TP 1:{RR:g}'
         return (('H1 sweep high/low kemarin (sesi 15:00-07:00 WIB)' + (' lalu 1 candle lawan arah' if SW_PULL else ' + engulfing 1 candle sebelumnya' if SW_ENGULF else '')) if SR_CONF_MODE == 'sweep' else f'H1 close menembus high/low {BO_N} candle') + f' -> entry market, SL {BO_ATR:g} x ATR14, TP 1:{RR:g}'
@@ -3803,7 +3805,7 @@ SR_SL = os.environ.get('SR_SL', 'ext').strip().lower()   # ext = titik terjauh d
 SR_ENTRY_AT = os.environ.get('SR_ENTRY_AT', 'close').strip().lower()   # close = close candle yang di-engulfing | wick = ujung wick-nya
 SR_ALL = os.environ.get('SR_ALL', '1').strip() == '1'   # 1 = semua support/resistance di area gap dipakai | 0 = hanya yang paling baru
 SR_ENG_LEVEL = os.environ.get('SR_ENG_LEVEL', '0').strip() == '1'   # 1 = close engulfing harus di atas resistance (Long) / di bawah support (Short)
-SR_CONF_MODE = os.environ.get('SR_CONF_MODE', 'momentum').strip().lower()  # reversal = candle sentuh melawan arah + candle berikutnya searah close di luar level | engulf = cara lama
+SR_CONF_MODE = os.environ.get('SR_CONF_MODE', 'pullback').strip().lower()  # reversal = candle sentuh melawan arah + candle berikutnya searah close di luar level | engulf = cara lama
 SR_REV_ENTRY = os.environ.get('SR_REV_ENTRY', 'level').strip().lower()     # level = limit di level (retest) | wick = ujung wick candle sentuh | close = close candle sentuh
 SR_TOUCH = os.environ.get('SR_TOUCH', 'wick').strip().lower()   # wall = body boleh masuk level asal close tidak jebol dinding (wick terjauh pasangan S/R), tunggu close keluar level | wick = sentuhan pertama harus wick saja & close di luar level, kalau tidak gugur | any = bebas
 SR_BALIK_TOUCH = os.environ.get('SR_BALIK_TOUCH', 'any').strip().lower()  # mode balik: any = sentuhan bebas | close = candle sentuh harus tetap close di sisi jebolan, kalau tidak gugur
@@ -4136,7 +4138,62 @@ def momentum_process(symbol, m5df):
     return cands, st
 
 
+PB_ATR = float(os.environ.get('PB_ATR', '0.75'))   # jarak SL = PB_ATR x ATR14 H4 (minimal 0,5% harga)
+
+
+def pullback_process(symbol, m5df):
+    """H4: EMA50 di atas EMA200, candle bullish menyentuh EMA20 lalu close di atasnya -> Long (Short kebalikannya),
+    hanya saat ATR/harga di atas median 100 candle. Entry market, TP 1:RR, satu posisi per coin."""
+    m5df = m5df.sort_values('ts').reset_index(drop=True)
+    TS5 = m5df['ts'].values.astype(np.int64)
+    H5 = m5df['high'].values.astype(float); L5 = m5df['low'].values.astype(float)
+    H4 = 4 * H1_MS
+    g = m5df.groupby(m5df['ts'] // H4 * H4).agg(o=('open', 'first'), h=('high', 'max'), l=('low', 'min'), c=('close', 'last'), n=('ts', 'size'))
+    g = g[g.n == H4 // M5_MS]
+    T = g.index.values.astype(np.int64); o, h, l, c = g.o, g.h, g.l, g.c
+    e20, e50, e200 = (c.ewm(span=n, adjust=False).mean() for n in (20, 50, 200))
+    pc = c.shift()
+    atr = np.maximum(h - l, np.maximum((h - pc).abs(), (l - pc).abs())).rolling(14).mean()
+    ap = atr / c
+    vol = (ap > ap.rolling(100).median()).values
+    naik = ((e50 > e200) & (l <= e20) & (c > e20) & (c > o)).values
+    turun = ((e50 < e200) & (h >= e20) & (c < e20) & (c < o)).values
+    st = dict(h1=len(g), bo_sinyal=0, bo_lewat=0, sr_open=0, signal=0)
+    _SR_LOG[symbol] = []
+    cands = []; bebas = 0
+    for i in range(200, len(g)):
+        d = 1 if naik[i] else (-1 if turun[i] else 0)
+        if d == 0 or not vol[i]:
+            continue
+        st['bo_sinyal'] += 1
+        place = int(T[i]) + H4
+        start = int(np.searchsorted(TS5, place))
+        if bebas is None or place < bebas or start >= len(TS5):
+            st['bo_lewat'] += 1; continue
+        short = d < 0; entry = float(c.values[i]); dist = max(PB_ATR * float(atr.values[i]), 0.005 * entry)
+        sl = entry - d * dist; tp = entry + d * RR * dist
+        why = xp = xts = None
+        for m in range(start, len(TS5)):
+            if (H5[m] >= sl) if short else (L5[m] <= sl):
+                why, xp = 'SL', sl
+            elif (L5[m] <= tp) if short else (H5[m] >= tp):
+                why, xp = 'TP', tp
+            if why:
+                xts = int(TS5[m]) + M5_MS; break
+        bebas = xts
+        if why is None:
+            st['sr_open'] += 1
+        st['signal'] += 1
+        gross = None if why is None else d * (xp - entry) / dist
+        cands.append(dict(symbol=symbol, sup=not short, d='Short' if short else 'Long', mode='fvg_sr', entry=entry, sl=sl, tp=tp, dist=dist,
+                          rr=RR, gross_r=gross, why=why, exit_px=xp, exit_ts=xts, entry_ts=int(TS5[start]), place_ts=place,
+                          pb=dict(candle=int(T[i]), ema20=float(e20.values[i]), atr=float(atr.values[i]))))
+    return cands, st
+
+
 def breakout_process(symbol, m5df):
+    if SR_CONF_MODE == 'pullback':
+        return pullback_process(symbol, m5df)
     if SR_CONF_MODE == 'momentum':
         return momentum_process(symbol, m5df)
     if SR_CONF_MODE == 'sweep' and SW_ENTRY in ('sr', 'close_sr'):
@@ -4225,7 +4282,7 @@ def breakout_process(symbol, m5df):
 
 
 def fvgsr_process(symbol, m5df):
-    if SR_CONF_MODE in ('breakout', 'sweep', 'momentum'):
+    if SR_CONF_MODE in ('breakout', 'sweep', 'momentum', 'pullback'):
         return breakout_process(symbol, m5df)
     if SR_CONF_MODE == 'riset':
         return fvgriset_process(symbol, m5df)
@@ -4465,7 +4522,18 @@ def _sr_mo_block(k, tr):
             f"Exit harga : {tr['exit_px']:.8g}", f"Lama posisi : {dm // 60}j {dm % 60}m", f"Balance setelah : ${tr['bal_after']:.2f}", ""]
 
 
+def _sr_pb_block(k, tr):
+    w = tr['pb']; dm = int((tr['exit_ts'] - tr['entry_ts']) / 60000)
+    return [f"Trade : {k}", f"Coin : {tr['symbol']}", f"Dir : {tr['d']}", f"Hasil bersih : {tr['r']:+.2f}R", f"Hasil kotor : {tr['r'] + tr['fee_r']:+.2f}R",
+            f"Fee : {-tr['fee_r']:+.2f}R", f"Exit oleh : {tr['why']} kena", f"Candle pullback (H4) : {_wib(w['candle'])}", f"EMA20 H4 : {w['ema20']:.8g}",
+            f"ATR14 H4 : {w['atr']:.8g}", f"Entry market : {_wib(tr['entry_ts'])}", f"Entry : {tr['entry']:.8g}", f"SL : {tr['sl']:.8g}", f"TP : {tr['tp']:.8g}",
+            f"RR rencana : 1:{tr['rr']:.2f}", f"Jarak SL : {tr['dist'] / tr['entry'] * 100:.2f}%", f"Exit waktu : {_wib(tr['exit_ts'])}",
+            f"Exit harga : {tr['exit_px']:.8g}", f"Lama posisi : {dm // 60}j {dm % 60}m", f"Balance setelah : ${tr['bal_after']:.2f}", ""]
+
+
 def _sr_block(k, tr):
+    if tr.get('pb'):
+        return _sr_pb_block(k, tr)
     if tr.get('mo'):
         return _sr_mo_block(k, tr)
     if tr.get('sw'):
@@ -4495,7 +4563,7 @@ def _sr_funnel(f):
         return [f"Candle H1 dibaca : {f.get('h1', 0)}", f"Candle sweep : {f.get('bo_sinyal', 0)}", f"Dilewati (masih ada posisi) : {f.get('bo_lewat', 0)}",
                 f"Tidak ada support/resistance di luar close sweep : {f.get('sw_nolevel', 0)}", f"Limit tidak terisi : {f.get('sw_nofill', 0)}",
                 f"Entry : {f.get('signal', 0)}", f"Masih terbuka di akhir data : {f.get('sr_open', 0)}"]
-    if SR_CONF_MODE in ('breakout', 'sweep', 'momentum'):
+    if SR_CONF_MODE in ('breakout', 'sweep', 'momentum', 'pullback'):
         return [f"Candle H1 dibaca : {f.get('h1', 0)}", f"Candle sinyal : {f.get('bo_sinyal', 0)}", f"Dilewati (masih ada posisi di coin itu) : {f.get('bo_lewat', 0)}",
                 f"Entry : {f.get('signal', 0)}", f"Masih terbuka di akhir data : {f.get('sr_open', 0)}"]
     if SR_CONF_MODE == 'riset':
@@ -4509,7 +4577,7 @@ def _sr_funnel(f):
 
 
 def _sr_struct_txt(only=None):
-    if SR_CONF_MODE in ('breakout', 'sweep', 'momentum'):
+    if SR_CONF_MODE in ('breakout', 'sweep', 'momentum', 'pullback'):
         return 'Mode breakout tidak memakai FVG. Lihat daftar trade.'.encode('utf-8')
     o = ["DAFTAR FVG H1 dan support/resistance di dalam gap. Waktu = WIB (jam buka candle 1 FVG).", ""]
     for sy in ([only] if only else list(_SR_LOG)):
@@ -4862,7 +4930,7 @@ def _run():
         if NS_MODE == 'smc_simple':
             alur = "H1: struktur (P ditembus P baru via close) -> swing di-break = MSS = ganti bias -> FVG dari swing sampai tertinggi"
         if NS_MODE == 'fvg_sr':
-            alur = f'H2: momentum {MO_N // 12} hari' if SR_CONF_MODE == 'momentum' else ('H1: sweep high/low kemarin' if SR_CONF_MODE == 'sweep' else f'H1: breakout {BO_N} candle') if SR_CONF_MODE in ('breakout', 'sweep', 'momentum') else 'H1: FVG + support/resistance di dalam gap'
+            alur = 'H4: pullback EMA20' if SR_CONF_MODE == 'pullback' else f'H2: momentum {MO_N // 12} hari' if SR_CONF_MODE == 'momentum' else ('H1: sweep high/low kemarin' if SR_CONF_MODE == 'sweep' else f'H1: breakout {BO_N} candle') if SR_CONF_MODE in ('breakout', 'sweep', 'momentum', 'pullback') else 'H1: FVG + support/resistance di dalam gap'
         _log_msg(f"   Mode {NS_MODE}: {'' if NS_MODE in ('mss_only', 'fibo_bos', 'mss_flip', 'bias_sweep', 'range_h1', 'smc_simple', 'fvg_sr') else f'level awal H1 (tanpa FVG, filter ujung wick {NS_LV_N} kiri-kanan) -> '}{alur} -> {_entry_desc()}. "
                  f"Risk {RISK_PCT*100:.1f}%/trade, leverage {LEVERAGE:g}x, slot {'tanpa batas' if MAX_CONCURRENT == float('inf') else int(MAX_CONCURRENT)}.")
         all_c = []; tot = {}; done_syms = []
@@ -4875,7 +4943,7 @@ def _run():
             all_c.extend(cands); done_syms.append(symbol)
             for k, v in st.items():
                 tot[k] = tot.get(k, 0) + v
-            if NS_MODE == 'fvg_sr' and SR_CONF_MODE in ('breakout', 'sweep', 'momentum'):
+            if NS_MODE == 'fvg_sr' and SR_CONF_MODE in ('breakout', 'sweep', 'momentum', 'pullback'):
                 _log_msg(f"   ✅ {symbol}: {len(df):,} candle M5, entry {len(cands)}.")
             elif NS_MODE == 'fvg_sr':
                 _log_msg(f"   ✅ {symbol}: {len(df):,} candle M5, FVG {st['sr_fvg']}, setup {st['sr_setup']}, terisi {len(cands)}.")
@@ -5268,7 +5336,7 @@ def _render_html():
                     f"<div class='c'><span>Balance</span><b>${s['final_balance']:.2f}</b></div>"
                     f"<div class='c'><span>Max DD</span><b>{s['mdd']:.1f}%</b></div></div>")
         body.append(f"<p><a href='/trades.txt' download='trades_{NS_MODE}.txt'>⬇️ Download trades.txt</a> &nbsp; <a href='/ringkasan.txt' download='ringkasan_{NS_MODE}.txt'>⬇️ Download ringkasan.txt</a> &nbsp; <a href='/struktur.txt' download='struktur_h1_{NS_MODE}.txt'>⬇️ Download struktur H1</a></p><p class='small'><a href='/trades.txt?view=1'>👁 lihat trades</a> &nbsp; <a href='/ringkasan.txt?view=1'>👁 lihat ringkasan</a> &nbsp; <a href='/struktur.txt?view=1'>👁 lihat struktur H1</a> &nbsp; <a href='/logs'>📜 logs</a></p>")
-        if NS_MODE == 'fvg_sr' and SR_CONF_MODE in ('breakout', 'sweep', 'momentum'):
+        if NS_MODE == 'fvg_sr' and SR_CONF_MODE in ('breakout', 'sweep', 'momentum', 'pullback'):
             chain = f"sinyal {f.get('bo_sinyal',0)} → entry {f.get('signal',0)}"
         elif NS_MODE == 'fvg_sr':
             chain = f"FVG {f.get('sr_fvg',0)} → ada level {f.get('sr_setup',0)} → terisi {f.get('signal',0)}"
